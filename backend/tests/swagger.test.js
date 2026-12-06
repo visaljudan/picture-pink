@@ -7,6 +7,7 @@ process.env.NODE_ENV = "test";
 process.env.JWT_SECRET = "swagger-test-secret-key-2026";
 
 import { createApp } from "../server/app.js";
+import vercelHandler from "../api/index.js";
 import { buildOpenApiSpec } from "../server/docs/openapi.js";
 import { createSwaggerAuthMiddleware } from "../server/docs/swagger.js";
 
@@ -233,4 +234,20 @@ test("createSwaggerAuthMiddleware protects docs when SWAGGER_USER and SWAGGER_PA
   // Spec builder fallback works without baseUrl
   const fallbackSpec = buildOpenApiSpec();
   assert.ok(fallbackSpec.servers[0].url.startsWith("http"));
+});
+
+test("Vercel serverless handler (api/index.js) serves /, /health/liveness, and /api-docs-json", async () => {
+  const server = createServer((req, res) => void vercelHandler(req, res));
+
+  const rootRes = await requestRaw(server, { path: "/" });
+  assert.equal(rootRes.status, 200);
+  assert.ok(rootRes.text.includes("Picture Pink"));
+
+  const liveRes = await requestRaw(server, { path: "/health/liveness" });
+  assert.equal(liveRes.status, 200);
+  assert.equal(JSON.parse(liveRes.text).success, true);
+
+  const docsRes = await requestRaw(server, { path: "/api-docs-json" });
+  assert.equal(docsRes.status, 200);
+  assert.equal(JSON.parse(docsRes.text).openapi, "3.0.3");
 });

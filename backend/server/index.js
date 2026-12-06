@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import mongoose from "mongoose";
 import { setAppShuttingDown, validateConfig } from "./config/env.js";
 import { createApp } from "./app.js";
+import { connectDB } from "./core/db.js";
 import { closeSocket, getIO, initSocket } from "./core/socket.js";
 import { logger } from "./utils/logger.js";
 
@@ -68,11 +69,7 @@ export const gracefulShutdown = async (signal, exitCode = 0) => {
 
 const startServer = async () => {
   try {
-    await mongoose.connect(config.mongoUri, {
-      maxPoolSize: 20,
-      serverSelectionTimeoutMS: 5000,
-      socketTimeoutMS: 45000,
-    });
+    await connectDB(config.mongoUri);
     logger.info("Connected to MongoDB.");
 
     httpServer.listen(config.port, () => {
@@ -90,7 +87,7 @@ const startServer = async () => {
   }
 };
 
-if (!config.isTest) {
+if (!config.isTest && !process.env.VERCEL) {
   process.on("SIGINT", () => void gracefulShutdown("SIGINT", 0));
   process.on("SIGTERM", () => void gracefulShutdown("SIGTERM", 0));
 
