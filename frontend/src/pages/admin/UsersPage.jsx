@@ -1,154 +1,133 @@
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import AdminLayout from "../../layouts/AdminLayout";
-import { BiEdit, BiTrash } from "react-icons/bi";
+import { BiEdit, BiSearch, BiTrash } from "react-icons/bi";
 import { FaTimes } from "react-icons/fa";
 import { useUsersHook } from "../../hooks/useUsers";
-import axios from "../../api/axios";
-import { app } from "../../firebase";
-import {
-  getDownloadURL,
-  getStorage,
-  ref,
-  uploadBytesResumable,
-} from "firebase/storage";
+import { useImageUpload } from "../../hooks/useImageUpload";
+import { useBodyScrollLock } from "../../hooks/useBodyScrollLock";
+import axios, { getApiErrorMessage } from "../../api/axios";
 import { useDispatch, useSelector } from "react-redux";
 import {
   updateFailure,
   updateStart,
   updateSuccess,
 } from "../../app/user/userSlice";
+import { filterAndSortUsers } from "../../utils/filters";
+
+const fieldClass =
+  "w-full rounded-xl px-3.5 py-2 text-sm bg-zinc-50 dark:bg-[#0B0B0F] border border-zinc-200/80 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:bg-white dark:focus:bg-[#14141A] focus:outline-none focus:ring-2 focus:ring-pink-500/25 focus:border-pink-400 transition";
 
 const UsersPage = () => {
   const { currentUser } = useSelector((state) => state.user);
   const user = currentUser?.data;
   const dispatch = useDispatch();
   const { users, loading: userLoading, error: userError } = useUsersHook();
+  const {
+    uploadImage,
+    uploadProgress,
+    uploadError,
+    uploading,
+    resetUploadState,
+  } = useImageUpload("profiles");
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [isEdit, setIsEdit] = useState(false);
   const [isDelete, setIsDelete] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
-  const [filePerc, setFilePerc] = useState(0);
-  const [fileUploadError, setFileUploadError] = useState(false);
   const [formData, setFormData] = useState({
     name: "",
     email: "",
-    profile_image: null,
+    profile_image: "",
   });
-
   const [searchQuery, setSearchQuery] = useState("");
 
+  useBodyScrollLock(isEdit || isDelete);
+
   const handleEdit = (id) => {
-    const user = users.find((user) => user._id === id);
-    setSelectedUser(user);
+    const target = users.find((item) => item._id === id);
+    if (!target) return;
+    setSelectedUser(target);
     setFormData({
-      name: user.name,
-      email: user.email,
-      profile_image: user.profile_image,
+      name: target.name || "",
+      email: target.email || "",
+      profile_image: target.profile_image || "",
     });
-    setImagePreview(user.profile_image);
+    setImagePreview(target.profile_image || null);
+    setError("");
+    resetUploadState();
     setIsEdit(true);
-    document.body.style.overflow = "hidden";
   };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData({
-      ...formData,
+    setError("");
+    setFormData((prev) => ({
+      ...prev,
       [name]: value,
-    });
+    }));
   };
 
   const handleImageChange = (e) => {
-    const file = e.target.files[0];
-    const storage = getStorage(app);
-    if (file) {
-      const fileName = new Date().getTime() + file.name;
-      const storageRef = ref(storage, `profiles/${fileName}`);
-      const uploadTask = uploadBytesResumable(storageRef, file);
-
-      uploadTask.on(
-        "state_changed",
-        (snapshot) => {
-          const progress =
-            (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-          setFilePerc(Math.ceil(progress));
-        },
-        (error) => {
-          console.error("Upload error:", error);
-          setFileUploadError(true);
-        },
-        () => {
-          getDownloadURL(uploadTask.snapshot.ref).then((downloadURL) => {
-            setImagePreview(downloadURL);
-            setFormData((prevData) => ({
-              ...prevData,
-              profile_image: downloadURL,
-            }));
-            setFilePerc(0);
-            setFileUploadError(false);
-          });
-        }
-      );
-    }
+    const file = e.target.files?.[0];
+    if (!file) return;
+    uploadImage(file, (downloadURL) => {
+      setImagePreview(downloadURL);
+      setFormData((prev) => ({
+        ...prev,
+        profile_image: downloadURL,
+      }));
+    });
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (selectedUser?._id === user?._id) {
+    if (!selectedUser?._id || uploading) return;
+
+    const isSelf = selectedUser._id === user?._id;
+    if (isSelf) {
       dispatch(updateStart());
     }
+
     setLoading(true);
+    setError("");
     try {
-      const response = await axios.put(
-        `/users/${selectedUser?._id}`,
-        formData,
-        {
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${user.token}`,
-          },
-        }
-      );
-      const data = response.data;
-      if (selectedUser?._id === user?._id) {
-        dispatch(updateSuccess(data));
+      const response = await axios.put(`/users/${selectedUser._id}`, formData);
+      if (isSelf) {
+        dispatch(updateSuccess(response.data));
       }
-      setLoading(false);
       handleCloseModal();
-    } catch (error) {
-      if (selectedUser?._id === user?._id) {
-        dispatch(updateFailure(error?.response?.data?.message));
+    } catch (err) {
+      const message = getApiErrorMessage(err, "Failed to update user.");
+      if (isSelf) {
+        dispatch(updateFailure(message));
       }
+      setError(message);
+    } finally {
       setLoading(false);
-      setError(error?.response?.data?.message);
-      console.error("Error updating user:", error);
     }
   };
 
   const handleDelete = (id) => {
-    setSelectedUser(users.find((user) => user._id === id));
+    const target = users.find((item) => item._id === id);
+    if (!target) return;
+    setSelectedUser(target);
+    setError("");
     setIsDelete(true);
-    document.body.style.overflow = "hidden";
   };
 
   const handleConfirmDelete = async () => {
-    const id = selectedUser._id;
+    if (!selectedUser?._id) return;
     setLoading(true);
+    setError("");
     try {
-      await axios.delete(`/users/${id}`, {
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${user.token}`,
-        },
-      });
-      setLoading(false);
+      await axios.delete(`/users/${selectedUser._id}`);
       handleCloseModal();
-    } catch (error) {
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to delete user."));
+    } finally {
       setLoading(false);
-      setError(error?.response?.data?.message);
-      console.error("Error deleting user:", error);
     }
   };
 
@@ -156,196 +135,245 @@ const UsersPage = () => {
     setIsEdit(false);
     setIsDelete(false);
     setSelectedUser(null);
-    document.body.style.overflow = "auto";
+    setError("");
+    resetUploadState();
   };
 
-  const sortedUsers = users.sort((a, b) => a?.role?.localeCompare(b?.role));
-
-  const filteredUsers = sortedUsers.filter(
-    (user) =>
-      user._id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      user.email.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredUsers = useMemo(
+    () => filterAndSortUsers(users, { searchText: searchQuery }),
+    [users, searchQuery]
   );
 
   return (
     <AdminLayout page="users">
-      <div className="container mx-auto p-4">
-        <h2 className="text-2xl font-bold text-pink-600 mb-4">Users</h2>
-        <div className="bg-white p-4 rounded shadow-md">
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
+            Users
+          </h1>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+            {filteredUsers.length} registered {filteredUsers.length === 1 ? "member" : "members"}
+          </p>
+        </div>
+
+        <div className="relative max-w-md">
+          <BiSearch className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
           <input
             type="text"
-            placeholder="Search by ID, name, or email"
+            aria-label="Search users"
+            placeholder="Search by ID, name, or email..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="mb-4 p-2 border rounded w-full"
+            className={`${fieldClass} pl-9 bg-white dark:bg-[#14141A]`}
           />
-          <table className="min-w-full bg-white border border-gray-200 text-start">
-            <thead>
-              <tr>
-                <th className="py-2 px-4 border-b text-start">Id</th>
-                <th className="py-2 px-4 border-b text-start">Profile</th>
-                <th className="py-2 px-4 border-b text-start">Name</th>
-                <th className="py-2 px-4 border-b text-start">Role</th>
-                <th className="py-2 px-4 border-b text-start">Email</th>
-                <th className="py-2 px-4 border-b text-start">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredUsers.length === 0 ? (
+        </div>
+
+        <div className="rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#14141A] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-left text-sm">
+              <thead className="border-b border-zinc-200/80 dark:border-zinc-800 text-xs text-zinc-500 dark:text-zinc-400">
                 <tr>
-                  <td className="py-2 px-4 border-b" colSpan="6">
-                    No data found
-                  </td>
+                  <th className="py-3.5 px-4 font-medium">Member</th>
+                  <th className="py-3.5 px-4 font-medium">Role</th>
+                  <th className="py-3.5 px-4 font-medium">Email</th>
+                  <th className="py-3.5 px-4 font-medium text-right">Actions</th>
                 </tr>
-              ) : (
-                filteredUsers.map((user) => (
-                  <tr key={user._id}>
-                    <td className="py-2 px-4 border-b">{user._id}</td>
-                    <td className="py-2 px-4 border-b">
-                      <img
-                        src={user.profile_image}
-                        alt={user.name}
-                        className="w-16 h-16 object-cover rounded-full "
-                      />
-                    </td>
-                    <td className="py-2 px-4 border-b">{user.name}</td>
-                    <td className="py-2 px-4 border-b">{user.role}</td>
-                    <td className="py-2 px-4 border-b">{user.email}</td>
-                    <td className="py-2 px-4 border-b space-x-2">
-                      <div className="flex items-center justify-center text-2xl">
-                        <button
-                          onClick={() => handleEdit(user._id)}
-                          className="text-blue-600 hover:text-blue-900"
-                        >
-                          <BiEdit />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(user._id)}
-                          className="text-red-600 hover:text-red-900"
-                        >
-                          <BiTrash />
-                        </button>
-                      </div>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                {userLoading ? (
+                  <tr>
+                    <td className="py-10 text-center text-sm text-zinc-500" colSpan={4}>
+                      Loading users...
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : userError ? (
+                  <tr>
+                    <td className="py-10 text-center text-sm text-rose-500" colSpan={4}>
+                      {userError}
+                    </td>
+                  </tr>
+                ) : filteredUsers.length === 0 ? (
+                  <tr>
+                    <td className="py-10 text-center text-sm text-zinc-500" colSpan={4}>
+                      No users found.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredUsers.map((item) => (
+                    <tr
+                      key={item._id}
+                      className="hover:bg-zinc-50/80 dark:hover:bg-zinc-800/30 transition"
+                    >
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={item.profile_image}
+                            alt={item.name || "User"}
+                            className="w-10 h-10 object-cover rounded-full ring-2 ring-pink-500/15 shrink-0"
+                          />
+                          <div>
+                            <p className="font-semibold text-zinc-900 dark:text-zinc-100">
+                              {item.name}
+                            </p>
+                            <p className="text-[11px] text-zinc-400 font-mono">
+                              {item._id}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-block px-2.5 py-0.5 text-[11px] font-semibold rounded-full ${
+                            item.role === "Admin"
+                              ? "bg-pink-500/15 text-pink-600 dark:text-pink-400"
+                              : "bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
+                          }`}
+                        >
+                          {item.role}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-zinc-600 dark:text-zinc-300">
+                        {item.email}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          aria-label={`Edit ${item.name}`}
+                          onClick={() => handleEdit(item._id)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
+                        >
+                          <BiEdit className="text-base" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${item.name}`}
+                          onClick={() => handleDelete(item._id)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition"
+                        >
+                          <BiTrash className="text-base" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
+      {/* Edit Modal */}
       {isEdit && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 relative top-0 max-h-screen w-96">
-            <button
-              onClick={handleCloseModal}
-              className="absolute top-2 right-2 text-gray-600 hover:text-gray-900 text-2xl"
-            >
-              <FaTimes />
-            </button>
-            <h2 className="text-2xl text-center text-pink-600 font-bold">
-              Edit User
-            </h2>
-            {error && <p className="text-red-500 text-center mb-4">{error}</p>}
-            <form onSubmit={handleSubmit}>
-              <div>
-                <label
-                  className="block text-pink-600 text-md font-bold"
-                  htmlFor="image"
-                >
-                  Image
-                </label>
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={handleCloseModal}
+        >
+          <div
+            className="bg-white dark:bg-[#14141A] border border-zinc-200/80 dark:border-zinc-800 p-6 relative max-h-[90vh] overflow-y-auto w-full max-w-md rounded-3xl shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                Edit User
+              </h2>
+              <button
+                type="button"
+                aria-label="Close edit modal"
+                onClick={handleCloseModal}
+                className="h-8 w-8 rounded-full border border-zinc-200 dark:border-zinc-800 flex items-center justify-center text-zinc-500"
+              >
+                <FaTimes />
+              </button>
+            </div>
+            {error && <p className="text-rose-600 text-xs">{error}</p>}
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="flex flex-col items-center gap-2">
                 <input
                   type="file"
                   name="image"
-                  id="image"
-                  style={{ display: "none" }}
+                  id="edit-user-image"
+                  className="hidden"
                   accept="image/*"
                   onChange={handleImageChange}
-                  className="shadow appearance-none border rounded w-full p-2 leading-tight focus:outline-none focus:shadow-outline"
                 />
-                <label
-                  htmlFor="image"
-                  className="shadow appearance-none text-pink-600 rounded p-2 leading-tight focus:outline-none focus:shadow-outline"
-                >
+                <label htmlFor="edit-user-image" className="cursor-pointer">
                   {imagePreview ? (
                     <img
                       src={imagePreview}
-                      alt="Profile Preview"
-                      className="h-32 w-32 object-cover rounded-full mx-auto "
+                      alt="Profile preview"
+                      className="h-24 w-24 object-cover rounded-full ring-4 ring-pink-500/15 hover:opacity-80 transition"
                     />
                   ) : (
-                    "Choose an image"
+                    <div className="h-24 w-24 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-xs text-zinc-500">
+                      Upload
+                    </div>
                   )}
                 </label>
               </div>
-              {fileUploadError ? (
-                <span className="text-red-700">
-                  Error uploading image (image must be less than 2MB)
-                </span>
-              ) : filePerc > 0 && filePerc < 100 ? (
-                <div className="relative pt-1">
-                  <div className="flex mb-2 items-center justify-between">
-                    <div>
-                      <span className="text-slate-700">{`Uploading ${filePerc}%`}</span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-slate-700">{`${filePerc}%`}</span>
-                    </div>
+              {uploadError ? (
+                <p className="text-rose-600 text-xs text-center">{uploadError}</p>
+              ) : uploading ? (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs text-zinc-500">
+                    <span>Uploading</span>
+                    <span>{uploadProgress}%</span>
                   </div>
-                  <div className="overflow-hidden h-2 mb-4 text-xs flex rounded bg-red-200">
+                  <div className="overflow-hidden h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800">
                     <div
-                      style={{ width: `${filePerc}%` }}
-                      className="shadow-none flex flex-col text-center whitespace-nowrap text-white justify-center bg-red-700"
-                    ></div>
+                      style={{ width: `${uploadProgress}%` }}
+                      className="h-full bg-gradient-to-r from-rose-500 to-pink-600 transition-all"
+                    />
                   </div>
                 </div>
-              ) : filePerc === 100 ? (
-                <span className="text-green-700">
-                  Image successfully uploaded!
-                </span>
-              ) : (
-                ""
-              )}
+              ) : null}
 
-              <div className="mb-4">
+              <div>
                 <label
-                  className="block text-pink-600 text-md font-bold"
-                  htmlFor="name"
+                  className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                  htmlFor="edit-user-name"
                 >
                   Name
                 </label>
                 <input
                   type="text"
                   name="name"
+                  id="edit-user-name"
                   value={formData.name}
                   onChange={handleChange}
-                  className="shadow appearance-none border rounded w-full p-2 leading-tight focus:outline-none focus:shadow-outline"
+                  required
+                  className={fieldClass}
                 />
               </div>
-              <div className="mb-4">
+              <div>
                 <label
-                  className="block text-pink-600 text-md font-bold"
-                  htmlFor="name"
+                  className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                  htmlFor="edit-user-email"
                 >
                   Email
                 </label>
                 <input
                   type="email"
                   name="email"
+                  id="edit-user-email"
                   value={formData.email}
                   onChange={handleChange}
-                  className="shadow appearance-none border rounded w-full p-2 leading-tight focus:outline-none focus:shadow-outline"
+                  required
+                  className={fieldClass}
                 />
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                >
+                  Cancel
+                </button>
                 <button
                   type="submit"
-                  className="bg-pink-600 text-white py-2 px-4 rounded hover:bg-pink-700"
-                  disabled={loading}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-rose-500 to-pink-600 text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                  disabled={loading || uploading}
                 >
                   {loading ? "Updating..." : "Update"}
                 </button>
@@ -355,32 +383,46 @@ const UsersPage = () => {
         </div>
       )}
 
+      {/* Delete Modal */}
       {isDelete && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white p-6 relative top-0 max-h-screen w-96">
-            <button
-              onClick={handleCloseModal}
-              className="absolute top-2 right-2 text-gray-600 hover:text-gray-900 text-2xl"
-            >
-              <FaTimes />
-            </button>
-            <h2 className="text-2xl text-center text-pink-600 font-bold">
-              Delete User
-            </h2>
-            <p className="text-gray-700 text-center mb-4">
-              Are you sure you want to delete {selectedUser?.name}?
-            </p>
-            {error && <p className="text-red-500 text-center mb-4">{error}</p>}
-            <div className="flex justify-between">
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={handleCloseModal}
+        >
+          <div
+            className="bg-white dark:bg-[#14141A] border border-zinc-200/80 dark:border-zinc-800 p-6 relative w-full max-w-sm rounded-3xl shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                Delete User
+              </h2>
               <button
+                type="button"
+                aria-label="Close delete modal"
                 onClick={handleCloseModal}
-                className="bg-gray-300 text-gray-700 py-2 px-4 rounded hover:bg-gray-400"
+                className="h-8 w-8 rounded-full border border-zinc-200 dark:border-zinc-800 flex items-center justify-center text-zinc-500"
+              >
+                <FaTimes />
+              </button>
+            </div>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Are you sure you want to delete {selectedUser?.name}? Their posts
+              and saves will also be removed.
+            </p>
+            {error && <p className="text-rose-600 text-xs">{error}</p>}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleConfirmDelete}
-                className="bg-red-600 text-white py-2 px-4 rounded hover:bg-red-700"
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50"
                 disabled={loading}
               >
                 {loading ? "Deleting..." : "Delete"}

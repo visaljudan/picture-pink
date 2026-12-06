@@ -1,13 +1,14 @@
 import { io } from "socket.io-client";
 
-const socket = io(import.meta.env.REACT_APP_SOCKET_IO);
+const socketUrl = import.meta.env?.REACT_APP_SOCKET_IO || "http://localhost:5000";
 
-socket.on("connect", () => {
-  console.log("Connected to Socket.IO server");
+const socket = io(socketUrl, {
+  reconnectionAttempts: 10,
+  reconnectionDelay: 1000,
 });
 
-socket.on("disconnect", () => {
-  console.log("Disconnected from Socket.IO server");
+socket.on("connect_error", () => {
+  // Handled silently; Socket.IO will retry automatically with backoff
 });
 
 export default socket;

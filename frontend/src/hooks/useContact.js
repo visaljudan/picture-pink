@@ -1,47 +1,45 @@
-import { useEffect, useState } from "react";
-import axios from "../api/axios";
+import { useCallback, useEffect, useState } from "react";
+import axios, { getApiErrorMessage } from "../api/axios";
 import socket from "../api/socket";
+import { removeById, updateById, upsertById } from "../utils/filters";
 
 export const useContactsHook = () => {
   const [contacts, setContacts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    fetchContacts();
-  }, []);
-
-  const fetchContacts = async () => {
+  const fetchContacts = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
       const response = await axios.get("/contacts");
-      setContacts(response.data.data);
-      setLoading(false);
-    } catch (error) {
-      setError(error);
+      const data = response.data?.data;
+      setContacts(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to load contacts."));
+      setContacts([]);
+    } finally {
       setLoading(false);
     }
-  };
-
-  const handleContactCreated = (newContact) => {
-    setContacts((prevContacts) => [...prevContacts, newContact]);
-  };
-
-  const handleContactUpdated = (updatedContact) => {
-    setContacts((prevContacts) =>
-      prevContacts.map((contact) =>
-        contact._id === updatedContact._id ? updatedContact : contact
-      )
-    );
-  };
-
-  const handleContactDeleted = (deletedContactId) => {
-    setContacts((prevContacts) =>
-      prevContacts.filter((contact) => contact._id !== deletedContactId)
-    );
-  };
+  }, []);
 
   useEffect(() => {
+    fetchContacts();
+  }, [fetchContacts]);
+
+  useEffect(() => {
+    const handleContactCreated = (newContact) => {
+      setContacts((prev) => upsertById(prev, newContact));
+    };
+
+    const handleContactUpdated = (updatedContact) => {
+      setContacts((prev) => updateById(prev, updatedContact));
+    };
+
+    const handleContactDeleted = (deletedContactId) => {
+      setContacts((prev) => removeById(prev, deletedContactId));
+    };
+
     socket.on("contactCreated", handleContactCreated);
     socket.on("contactUpdated", handleContactUpdated);
     socket.on("contactDeleted", handleContactDeleted);
@@ -53,5 +51,5 @@ export const useContactsHook = () => {
     };
   }, []);
 
-  return { contacts, loading, error };
+  return { contacts, loading, error, fetchContacts };
 };

@@ -2,17 +2,26 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Hide scrollbars for Webkit browsers (Chrome, Safari) */
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-[#FAFAFB] text-zinc-900 antialiased transition-colors duration-200 dark:bg-[#0B0B0F] dark:text-zinc-100;
+  }
+}
+
+.masonry-item {
+  break-inside: avoid;
+}
+
+/* Hide scrollbars cleanly */
 *::-webkit-scrollbar {
   display: none;
 }
 
-/* Hide scrollbars for Firefox */
 * {
   scrollbar-width: none;
-}
-
-/* Hide scrollbars for Internet Explorer and Edge */
-* {
   -ms-overflow-style: none;
 }

@@ -1,70 +1,64 @@
-import { useEffect, useState } from "react";
-import axios from "../api/axios";
+import { useCallback, useEffect, useRef, useState } from "react";
+import axios, { getApiErrorMessage } from "../api/axios";
 import socket from "../api/socket";
+import { removeById, updateById, upsertById } from "../utils/filters";
 
 export const useSavesHook = () => {
   const [saves, setSaves] = useState([]);
   const [userSaves, setUserSaves] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const activeUserIdRef = useRef(null);
 
-  const fetchSavesByUserID = async (user) => {
+  const fetchSavesByUserID = useCallback(async (userOrId) => {
+    const targetUserId =
+      typeof userOrId === "string" ? userOrId : userOrId?._id;
+    if (!targetUserId) {
+      setUserSaves([]);
+      return;
+    }
+
+    activeUserIdRef.current = targetUserId;
     setLoading(true);
+    setError("");
     try {
-      const response = await axios.get(`/saves/user/${user?._id}`, {
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${user.token}`,
-        },
-      });
-      setUserSaves(response.data.data);
-      setLoading(false);
-    } catch (error) {
-      setError(error?.response?.data?.message);
+      const response = await axios.get(`/saves/user/${targetUserId}`);
+      const data = response.data?.data;
+      setUserSaves(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to load saved posts."));
+      setUserSaves([]);
+    } finally {
       setLoading(false);
     }
-  };
-
-  const handleSaveCreated = (newSave) => {
-    setSaves((prevSaves) =>
-      Array.isArray(prevSaves) ? [...prevSaves, newSave] : [newSave]
-    );
-    setUserSaves((prevSaves) =>
-      Array.isArray(prevSaves) ? [...prevSaves, newSave] : [newSave]
-    );
-  };
-
-  const handleSaveUpdated = (updatedSave) => {
-    setSaves((prevSaves) =>
-      Array.isArray(prevSaves)
-        ? prevSaves.map((save) =>
-            save._id === updatedSave._id ? updatedSave : save
-          )
-        : []
-    );
-    setUserSaves((prevSaves) =>
-      Array.isArray(prevSaves)
-        ? prevSaves.map((save) =>
-            save._id === updatedSave._id ? updatedSave : save
-          )
-        : []
-    );
-  };
-
-  const handleSaveDeleted = (deletedSaveId) => {
-    setSaves((prevSaves) =>
-      Array.isArray(prevSaves)
-        ? prevSaves.filter((save) => save._id !== deletedSaveId)
-        : []
-    );
-    setUserSaves((prevSaves) =>
-      Array.isArray(prevSaves)
-        ? prevSaves.filter((save) => save._id !== deletedSaveId)
-        : []
-    );
-  };
+  }, []);
 
   useEffect(() => {
+    const matchesActiveUser = (save) => {
+      const ownerId =
+        typeof save?.user_id === "object" ? save.user_id?._id : save?.user_id;
+      return Boolean(
+        activeUserIdRef.current && ownerId === activeUserIdRef.current
+      );
+    };
+
+    const handleSaveCreated = (newSave) => {
+      setSaves((prev) => upsertById(prev, newSave));
+      if (matchesActiveUser(newSave)) {
+        setUserSaves((prev) => upsertById(prev, newSave));
+      }
+    };
+
+    const handleSaveUpdated = (updatedSave) => {
+      setSaves((prev) => updateById(prev, updatedSave));
+      setUserSaves((prev) => updateById(prev, updatedSave));
+    };
+
+    const handleSaveDeleted = (deletedSaveId) => {
+      setSaves((prev) => removeById(prev, deletedSaveId));
+      setUserSaves((prev) => removeById(prev, deletedSaveId));
+    };
+
     socket.on("saveCreated", handleSaveCreated);
     socket.on("saveUpdated", handleSaveUpdated);
     socket.on("saveDeleted", handleSaveDeleted);

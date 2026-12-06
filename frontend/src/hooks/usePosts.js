@@ -1,74 +1,82 @@
-import { useEffect, useState } from "react";
-import axios from "../api/axios";
+import { useCallback, useEffect, useRef, useState } from "react";
+import axios, { getApiErrorMessage } from "../api/axios";
 import socket from "../api/socket";
+import { removeById, updateById, upsertById } from "../utils/filters";
 
-export const usePostsHook = () => {
+export const usePostsHook = ({ autoFetch = true } = {}) => {
   const [posts, setPosts] = useState([]);
   const [userPosts, setUserPosts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(autoFetch);
   const [error, setError] = useState("");
+  const activeUserIdRef = useRef(null);
 
-  useEffect(() => {
-    fetchPosts();
-  }, []);
-
-  const fetchPosts = async () => {
+  const fetchPosts = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
       const response = await axios.get("/posts");
-      setPosts(response.data.data);
-      setLoading(false);
-    } catch (error) {
-      setError(error);
+      const data = response.data?.data;
+      setPosts(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to load posts."));
+      setPosts([]);
+    } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const fetchPostsByUserID = async (user) => {
+  const fetchPostsByUserID = useCallback(async (userOrId) => {
+    const targetUserId =
+      typeof userOrId === "string" ? userOrId : userOrId?._id;
+    if (!targetUserId) return;
+
+    activeUserIdRef.current = targetUserId;
     setLoading(true);
+    setError("");
     try {
-      const response = await axios.get(`/posts/user/${user?._id}`, {
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${user.token}`,
-        },
-      });
-      setUserPosts(response.data.data);
-      setLoading(false);
-    } catch (error) {
-      setError(error?.response?.data?.message);
+      const response = await axios.get(`/posts/user/${targetUserId}`);
+      const data = response.data?.data;
+      setUserPosts(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to load user posts."));
+      setUserPosts([]);
+    } finally {
       setLoading(false);
     }
-  };
-
-  const handlePostCreated = (newPost) => {
-    setPosts((prevPosts) => [...prevPosts, newPost]);
-    setUserPosts((prevPosts) => [...prevPosts, newPost]);
-  };
-
-  const handlePostUpdated = (updatedPost) => {
-    setPosts((prevPosts) =>
-      prevPosts.map((post) =>
-        post._id === updatedPost._id ? updatedPost : post
-      )
-    );
-    setUserPosts((prevPosts) =>
-      prevPosts.map((post) =>
-        post._id === updatedPost._id ? updatedPost : post
-      )
-    );
-  };
-
-  const handlePostDeleted = (deletedPostId) => {
-    setPosts((prevPosts) =>
-      prevPosts.filter((post) => post._id !== deletedPostId)
-    );
-    setUserPosts((prevPosts) =>
-      prevPosts.filter((post) => post._id !== deletedPostId)
-    );
-  };
+  }, []);
 
   useEffect(() => {
+    if (autoFetch) {
+      fetchPosts();
+    }
+  }, [autoFetch, fetchPosts]);
+
+  useEffect(() => {
+    const matchesActiveUser = (post) => {
+      const ownerId =
+        typeof post?.user_id === "object" ? post.user_id?._id : post?.user_id;
+      return Boolean(
+        activeUserIdRef.current && ownerId === activeUserIdRef.current
+      );
+    };
+
+    const handlePostCreated = (newPost) => {
+      setPosts((prev) => upsertById(prev, newPost));
+      if (matchesActiveUser(newPost)) {
+        setUserPosts((prev) => upsertById(prev, newPost));
+      }
+    };
+
+    const handlePostUpdated = (updatedPost) => {
+      setPosts((prev) => updateById(prev, updatedPost));
+      setUserPosts((prev) => updateById(prev, updatedPost));
+    };
+
+    const handlePostDeleted = (deletedPostId) => {
+      setPosts((prev) => removeById(prev, deletedPostId));
+      setUserPosts((prev) => removeById(prev, deletedPostId));
+    };
+
     socket.on("postCreated", handlePostCreated);
     socket.on("postUpdated", handlePostUpdated);
     socket.on("postDeleted", handlePostDeleted);
@@ -80,5 +88,12 @@ export const usePostsHook = () => {
     };
   }, []);
 
-  return { posts, loading, error, fetchPostsByUserID, userPosts };
+  return {
+    posts,
+    loading,
+    error,
+    fetchPosts,
+    fetchPostsByUserID,
+    userPosts,
+  };
 };

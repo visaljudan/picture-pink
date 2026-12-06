@@ -4,23 +4,24 @@ import { Link } from "react-router-dom";
 const NotFoundPage = () => {
   return (
     <MainLayout>
-      <div className="w-full max-w-md mx-auto text-center space-y-4">
-        <img
-          src="https://static-00.iconduck.com/assets.00/404-page-not-found-illustration-1024x499-muqmchqg.png"
-          alt="404 Not Found"
-          className="w-full h-auto"
-        />
-        <p className="text-4xl text-pink-600 font-bold">Oops! Page Not Found</p>
-        <p className="text-lg text-gray-600">
-          The page you are looking for might have been moved or deleted.
+      <div className="w-full rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#14141A] py-20 px-6 text-center space-y-4">
+        <p className="text-6xl font-extrabold bg-gradient-to-r from-rose-500 to-pink-600 bg-clip-text text-transparent">
+          404
         </p>
-        <p className="text-lg text-gray-600">
-          Click here to return to the{" "}
-          <Link to="/" className="text-pink-600 font-bold hover:underline">
-            Picture Pink
+        <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
+          Page not found
+        </h1>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          The page you are looking for might have been moved or removed.
+        </p>
+        <div className="pt-2">
+          <Link
+            to="/"
+            className="inline-flex items-center rounded-full bg-gradient-to-r from-rose-500 to-pink-600 text-white text-sm font-semibold px-6 py-2.5 shadow-sm hover:opacity-95 transition"
+          >
+            Back to Explore
           </Link>
-          .
-        </p>
+        </div>
       </div>
     </MainLayout>
   );

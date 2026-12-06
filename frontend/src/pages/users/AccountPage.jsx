@@ -1,31 +1,28 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import MainLayout from "../../layouts/MainLayout";
 import { FaTimes } from "react-icons/fa";
 import { useDispatch, useSelector } from "react-redux";
 import { usePostsHook } from "../../hooks/usePosts";
-import axios from "../../api/axios";
+import { useImageUpload } from "../../hooks/useImageUpload";
+import { useBodyScrollLock } from "../../hooks/useBodyScrollLock";
+import axios, { getApiErrorMessage } from "../../api/axios";
+import { performSignOut } from "../../api/auth";
+import { filterPosts } from "../../utils/filters";
 import {
   BiData,
   BiEdit,
   BiHeart,
   BiLogOut,
-  BiSelectMultiple,
+  BiPlus,
+  BiSearch,
+  BiCog,
   BiTrash,
 } from "react-icons/bi";
-import {
-  signOutFailure,
-  signOutStart,
-  signOutSuccess,
-} from "../../app/user/userSlice";
-import { app } from "../../firebase";
-import {
-  getDownloadURL,
-  getStorage,
-  ref,
-  uploadBytesResumable,
-} from "firebase/storage";
 import moment from "moment";
+
+const fieldClass =
+  "w-full rounded-xl px-3.5 py-2 text-sm bg-zinc-50 dark:bg-[#0B0B0F] border border-zinc-200/80 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:bg-white dark:focus:bg-[#14141A] focus:outline-none focus:ring-2 focus:ring-pink-500/25 focus:border-pink-400 transition";
 
 const AccountPage = () => {
   const { currentUser } = useSelector((state) => state.user);
@@ -33,479 +30,496 @@ const AccountPage = () => {
   const navigate = useNavigate();
   const dispatch = useDispatch();
 
-  const { error: errorPosts, fetchPostsByUserID, userPosts } = usePostsHook();
+  const {
+    error: errorPosts,
+    loading: loadingPosts,
+    fetchPostsByUserID,
+    userPosts,
+  } = usePostsHook({ autoFetch: false });
+  const {
+    uploadImage,
+    uploadProgress,
+    uploadError,
+    uploading,
+    resetUploadState,
+  } = useImageUpload("posts");
+
   const [loading, setLoading] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState("");
   const [isEdit, setIsEdit] = useState(false);
   const [isDelete, setIsDelete] = useState(false);
   const [selectedPost, setSelectedPost] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
-  const [filePerc, setFilePerc] = useState(0);
-  const [fileUploadError, setFileUploadError] = useState(false);
   const [formData, setFormData] = useState({
     title: "",
     description: "",
     status: "active",
-    image: null,
+    image: "",
   });
-  const [filteredPosts, setFilteredPosts] = useState(userPosts);
   const [searchText, setSearchText] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [approveFilter, setApproveFilter] = useState("");
 
+  useBodyScrollLock(isEdit || isDelete);
+
   const handleSignOut = async (e) => {
     e.preventDefault();
-    setLoading(true);
-    dispatch(signOutStart());
-    try {
-      // Perform sign-out logic here
-      dispatch(signOutSuccess());
-      setLoading(false);
-      navigate("/");
-    } catch (error) {
-      setLoading(false);
-      const errorMessage =
-        error?.response?.data?.message || "Failed to sign out";
-      dispatch(signOutFailure(errorMessage));
-    }
+    setSigningOut(true);
+    await performSignOut(dispatch, navigate);
   };
 
   const handleEdit = (id) => {
-    const post = userPosts.find((post) => post._id === id);
+    const post = userPosts.find((item) => item._id === id);
+    if (!post) return;
     setSelectedPost(post);
     setFormData({
-      title: post.title,
-      description: post.description,
-      status: post.status,
-      image: post.image,
+      title: post.title || "",
+      description: post.description || "",
+      status: post.status || "active",
+      image: post.image || "",
     });
-    setImagePreview(post.image);
+    setImagePreview(post.image || null);
+    setError("");
+    resetUploadState();
     setIsEdit(true);
-    document.body.style.overflow = "hidden";
   };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData({
-      ...formData,
+    setError("");
+    setFormData((prev) => ({
+      ...prev,
       [name]: value,
-    });
+    }));
   };
 
   const handleImageChange = (e) => {
-    const file = e.target.files[0];
-    const storage = getStorage(app);
-    if (file) {
-      const fileName = new Date().getTime() + file.name;
-      const storageRef = ref(storage, `profiles/${fileName}`);
-      const uploadTask = uploadBytesResumable(storageRef, file);
-
-      uploadTask.on(
-        "state_changed",
-        (snapshot) => {
-          const progress =
-            (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-          setFilePerc(Math.ceil(progress));
-        },
-        (error) => {
-          console.error("Upload error:", error);
-          setFileUploadError(true);
-        },
-        () => {
-          getDownloadURL(uploadTask.snapshot.ref).then((downloadURL) => {
-            setImagePreview(downloadURL);
-            setFormData((prevData) => ({
-              ...prevData,
-              profile_image: downloadURL,
-            }));
-            setFilePerc(0);
-            setFileUploadError(false);
-          });
-        }
-      );
-    }
+    const file = e.target.files?.[0];
+    if (!file) return;
+    uploadImage(file, (downloadURL) => {
+      setImagePreview(downloadURL);
+      setFormData((prev) => ({
+        ...prev,
+        image: downloadURL,
+      }));
+    });
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!selectedPost?._id || uploading) return;
+
     setLoading(true);
+    setError("");
     try {
-      setLoading(false);
-      await axios.put(`/posts/${selectedPost?._id}`, formData, {
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${user.token}`,
-        },
-      });
+      await axios.put(`/posts/${selectedPost._id}`, formData);
       handleCloseModal();
-    } catch (error) {
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to update post."));
+    } finally {
       setLoading(false);
-      setError(error?.response?.data?.message);
-      console.error("Error updating user:", error);
     }
   };
 
   const handleDelete = (id) => {
-    setSelectedPost(userPosts.find((post) => post._id === id));
+    const post = userPosts.find((item) => item._id === id);
+    if (!post) return;
+    setSelectedPost(post);
+    setError("");
     setIsDelete(true);
-    document.body.style.overflow = "hidden";
   };
 
   const handleConfirmDelete = async () => {
-    const id = selectedPost._id;
+    if (!selectedPost?._id) return;
     setLoading(true);
+    setError("");
     try {
-      await axios.delete(`/posts/${id}`, {
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${user.token}`,
-        },
-      });
-      setLoading(false);
+      await axios.delete(`/posts/${selectedPost._id}`);
       handleCloseModal();
-    } catch (error) {
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to delete post."));
+    } finally {
       setLoading(false);
-      setError(error?.response?.data?.message);
-      console.error("Error deleting user:", error);
     }
   };
 
   const handleCloseModal = () => {
     setIsEdit(false);
     setIsDelete(false);
-    document.body.style.overflow = "auto";
+    setSelectedPost(null);
+    setError("");
+    resetUploadState();
   };
 
   useEffect(() => {
-    if (user) {
+    if (user?._id) {
       fetchPostsByUserID(user);
     }
-  }, []);
+  }, [user, fetchPostsByUserID]);
 
-  useEffect(() => {
-    let filtered = userPosts;
+  const filteredPosts = useMemo(
+    () =>
+      filterPosts(userPosts, {
+        searchText,
+        selectedDate,
+        statusFilter,
+        approveFilter,
+      }),
+    [userPosts, searchText, selectedDate, statusFilter, approveFilter]
+  );
 
-    if (searchText) {
-      filtered = filtered.filter(
-        (post) =>
-          post._id.includes(searchText) ||
-          post.title.toLowerCase().includes(searchText.toLowerCase()) ||
-          post.description.toLowerCase().includes(searchText.toLowerCase())
-      );
-    }
-
-    if (statusFilter) {
-      filtered = filtered.filter((post) => post.status === statusFilter);
-    }
-
-    if (approveFilter) {
-      filtered = filtered.filter((post) => post.approve === approveFilter);
-    }
-
-    if (selectedDate) {
-      filtered = filtered.filter((post) => {
-        const postDate = moment(post.createdAt).format("YYYY-MM-DD");
-        return postDate === selectedDate;
-      });
-    }
-
-    setFilteredPosts(filtered);
-  }, [searchText, statusFilter, approveFilter, selectedDate, userPosts]);
+  const actionPillClass =
+    "inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-[#0B0B0F] px-3.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition";
 
   return (
     <MainLayout>
-      <div className="w-full flex flex-col items-center">
-        <div className="flex flex-col items-center">
-          <img
-            src={user?.profile_image}
-            alt="profile_image"
-            className="rounded-full w-32 h-32 object-cover"
-          />
-          <p className="font-bold">{user?.name}</p>
-          <div className="flex space-x-4 mt-2 ">
-            {user?.role === "Admin" ? (
-              <Link
-                to="/admin/dashboard"
-                className=" border border-pink-600 text-pink-600  px-4  py-1 rounded-md flex items-center justify-center space-x-2"
-              >
-                <BiData />
-                <span>Dashboard</span>
-              </Link>
-            ) : (
-              ""
-            )}
+      <div className="space-y-6">
+        {/* Profile Header Card */}
+        <div className="rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#14141A] p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-6">
+          <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
+            <img
+              src={user?.profile_image}
+              alt={user?.name || "Profile"}
+              className="rounded-full w-20 h-20 object-cover ring-4 ring-pink-500/15"
+            />
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
+                {user?.name}
+              </h1>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {user?.email}
+              </p>
+              <span className="inline-block mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-pink-500/10 text-pink-600 dark:text-pink-400">
+                {user?.role}
+              </span>
+            </div>
+          </div>
 
-            <Link
-              to="/setting"
-              className="border border-pink-600 text-pink-600 px-4 py-1 rounded-md flex items-center justify-center space-x-2"
-            >
-              <BiSelectMultiple />
+          <div className="flex flex-wrap justify-center sm:justify-end gap-2">
+            {user?.role === "Admin" && (
+              <Link to="/admin/dashboard" className={actionPillClass}>
+                <BiData />
+                <span>Admin</span>
+              </Link>
+            )}
+            <Link to="/setting" className={actionPillClass}>
+              <BiCog />
               <span>Settings</span>
             </Link>
-            <Link
-              to="/favourite"
-              className=" border border-pink-600 text-pink-600  px-4  py-1 rounded-md flex items-center justify-center space-x-2"
-            >
+            <Link to="/favourite" className={actionPillClass}>
               <BiHeart />
-              <span>Favorite</span>
+              <span>Favourites</span>
             </Link>
             <Link
               to="/create-post"
-              className=" border border-pink-600 text-pink-600  px-4  py-1 rounded-md flex items-center justify-center space-x-2"
+              className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-rose-500 to-pink-600 text-white px-3.5 py-1.5 text-xs font-semibold shadow-sm hover:opacity-95 transition"
             >
-              <BiEdit />
+              <BiPlus className="text-sm" />
               <span>Create Post</span>
             </Link>
-
             <button
+              type="button"
+              disabled={signingOut}
               onClick={handleSignOut}
-              className=" border border-pink-600 text-white bg-pink-600  px-4  py-1 rounded-md flex items-center justify-center space-x-2 hover:bg-white hover:text-pink-600"
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 px-3.5 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 transition disabled:opacity-50"
             >
               <BiLogOut />
-              <span>{loading ? "Loading..." : "Sign Out"}</span>
+              <span>{signingOut ? "Signing out..." : "Sign Out"}</span>
             </button>
           </div>
         </div>
 
-        <div className="flex items-center w-full justify-between mt-4 space-x-4">
-          <input
-            type="text"
-            placeholder="Search by ID, Title, Description"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            className="border rounded w-full px-4 py-2"
-          />
+        {/* Filter Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="relative">
+            <BiSearch className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+            <input
+              type="text"
+              aria-label="Search posts"
+              placeholder="Search by ID, title, description..."
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              className={`${fieldClass} pl-9 bg-white dark:bg-[#14141A]`}
+            />
+          </div>
           <input
             type="date"
+            aria-label="Filter by date"
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
-            className="border rounded w-full px-4 py-2"
+            className={`${fieldClass} bg-white dark:bg-[#14141A]`}
           />
           <select
+            aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="border rounded w-full px-4 py-2"
+            className={`${fieldClass} bg-white dark:bg-[#14141A]`}
           >
             <option value="">All Statuses</option>
             <option value="active">Active</option>
             <option value="inactive">Inactive</option>
           </select>
           <select
+            aria-label="Filter by approval status"
             value={approveFilter}
             onChange={(e) => setApproveFilter(e.target.value)}
-            className="border rounded w-full px-4 py-2"
+            className={`${fieldClass} bg-white dark:bg-[#14141A]`}
           >
             <option value="">All Approvals</option>
             <option value="approved">Approved</option>
             <option value="pending">Pending</option>
-            <option value="rejected">Rejected</option>
+            <option value="unapproved">Unapproved</option>
           </select>
         </div>
 
-        <table className="min-w-full bg-white border border-gray-200 mt-4 text-center px-8">
-          <thead>
-            <tr>
-              <th className="py-2 px-4 border-b col-span-2">Image</th>
-              <th className="py-2 px-4 border-b">Title</th>
-              <th className="py-2 px-4 border-b">Description</th>
-              <th className="py-2 px-4 border-b">Date</th>
-              <th className="py-2 px-4 border-b">Status</th>
-              <th className="py-2 px-4 border-b">Approve</th>
-              <th className="py-2 px-4 border-b">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {errorPosts ? (
-              <td className="py-2 px-4 border-b">{errorPosts}</td>
-            ) : (
-              filteredPosts.map((item) => (
-                <tr key={item._id}>
-                  <td className="py-2 px-4 border-b col-span-2">
-                    <img
-                      src={item.image}
-                      alt={item.title}
-                      className="w-16 h-auto m-auto"
-                    />
-                  </td>
-                  <td className="py-2 px-4 border-b">{item.title}</td>
-                  <td className="py-2 px-4 border-b">{item.description}</td>
-                  <td className="py-2 px-4 border-b">
-                    {moment(item.createdAt).format("hh:mm DD/MM/YYYY")}
-                  </td>
-                  <td className="py-2 px-4 border-b">
-                    <span
-                      className={`inline-block px-2 py-1 text-sm font-semibold rounded-full ${
-                        item.status === "active"
-                          ? "bg-green-100 text-green-700"
-                          : "bg-red-100 text-red-700"
-                      }`}
-                    >
-                      {item.status.toUpperCase()}
-                    </span>
-                  </td>
-                  <td className="py-2 px-4 border-b">
-                    <span
-                      className={`inline-block px-2 py-1 text-sm font-semibold rounded-full ${
-                        item.approve === "approved"
-                          ? "bg-green-100 text-green-700"
-                          : item.approve === "pending"
-                          ? "bg-yellow-100 text-yellow-700"
-                          : "bg-red-100 text-red-700"
-                      }`}
-                    >
-                      {item.approve.toUpperCase()}
-                    </span>
-                  </td>
-                  <td className="py-2 px-4 border-b space-x-2 text-2xl">
-                    <button
-                      onClick={() => handleEdit(item._id)}
-                      className="text-blue-600 hover:text-blue-900"
-                    >
-                      <BiEdit />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(item._id)}
-                      className="text-red-600 hover:text-red-900"
-                    >
-                      <BiTrash />
-                    </button>
-                  </td>
+        {/* Posts Table Card */}
+        <div className="rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#14141A] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-left text-sm">
+              <thead className="border-b border-zinc-200/80 dark:border-zinc-800 text-xs text-zinc-500 dark:text-zinc-400">
+                <tr>
+                  <th className="py-3.5 px-4 font-medium">Photo</th>
+                  <th className="py-3.5 px-4 font-medium">Description</th>
+                  <th className="py-3.5 px-4 font-medium">Date</th>
+                  <th className="py-3.5 px-4 font-medium">Status</th>
+                  <th className="py-3.5 px-4 font-medium">Review</th>
+                  <th className="py-3.5 px-4 font-medium text-right">Actions</th>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                {loadingPosts ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-zinc-500">
+                      Loading your posts...
+                    </td>
+                  </tr>
+                ) : errorPosts ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-rose-500">
+                      {errorPosts}
+                    </td>
+                  </tr>
+                ) : filteredPosts.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-zinc-500">
+                      No posts found.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredPosts.map((item) => (
+                    <tr
+                      key={item._id}
+                      className="hover:bg-zinc-50/80 dark:hover:bg-zinc-800/30 transition"
+                    >
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={item.image}
+                            alt={item.title}
+                            className="w-12 h-12 object-cover rounded-xl shrink-0"
+                          />
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            {item.title}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-zinc-500 dark:text-zinc-400 max-w-xs truncate">
+                        {item.description}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+                        {moment(item.createdAt).format("MMM D, YYYY")}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-block px-2.5 py-0.5 text-[11px] font-semibold rounded-full ${
+                            item.status === "active"
+                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                              : "bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
+                          }`}
+                        >
+                          {String(item.status || "").toUpperCase()}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-block px-2.5 py-0.5 text-[11px] font-semibold rounded-full ${
+                            item.approve === "approved"
+                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                              : item.approve === "pending"
+                                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {String(item.approve || "").toUpperCase()}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          aria-label={`Edit ${item.title}`}
+                          onClick={() => handleEdit(item._id)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
+                        >
+                          <BiEdit className="text-base" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() => handleDelete(item._id)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition"
+                        >
+                          <BiTrash className="text-base" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
+      {/* Edit Modal */}
       {isEdit && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 ">
-          <div className="bg-white p-6 relative top-0 h-screen overflow-y-auto w-96">
-            <button
-              onClick={handleCloseModal}
-              className="absolute top-2 right-2 text-gray-600 hover:text-gray-900 text-2xl"
-            >
-              <FaTimes />
-            </button>
-            <h2 className="text-2xl text-center text-pink-600 font-bold">
-              Edit Photo
-            </h2>
-            <form onSubmit={handleSubmit} className="space-y-6">
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={handleCloseModal}
+        >
+          <div
+            className="bg-white dark:bg-[#14141A] border border-zinc-200/80 dark:border-zinc-800 p-6 relative max-h-[90vh] overflow-y-auto w-full max-w-md rounded-3xl shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                Edit Photo
+              </h2>
+              <button
+                type="button"
+                aria-label="Close edit modal"
+                onClick={handleCloseModal}
+                className="h-8 w-8 rounded-full border border-zinc-200 dark:border-zinc-800 flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+              >
+                <FaTimes />
+              </button>
+            </div>
+            <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label
-                  className="block text-pink-600 text-md font-bold"
-                  htmlFor="image"
-                >
-                  Image
-                </label>
                 <input
                   type="file"
                   name="image"
-                  id="image"
-                  style={{ display: "none" }}
+                  id="edit-post-image"
+                  className="hidden"
                   accept="image/*"
                   onChange={handleImageChange}
-                  className="shadow appearance-none border rounded w-full p-2 leading-tight focus:outline-none focus:shadow-outline"
                 />
                 <label
-                  htmlFor="image"
-                  className="shadow appearance-none text-pink-600 rounded p-2 leading-tight focus:outline-none focus:shadow-outline"
+                  htmlFor="edit-post-image"
+                  className="block cursor-pointer text-center rounded-2xl p-3 border-2 border-dashed border-pink-300 dark:border-zinc-700 bg-rose-50/40 dark:bg-[#0B0B0F] hover:border-pink-400 transition"
                 >
                   {imagePreview ? (
                     <img
                       src={imagePreview}
-                      alt="Profile Preview"
-                      className="h-auto w-60 object-cover mx-auto "
+                      alt="Post preview"
+                      className="h-44 w-full object-contain mx-auto rounded-xl"
                     />
                   ) : (
-                    "Choose an image"
+                    <span className="text-xs font-medium text-pink-600 dark:text-pink-400">
+                      Click to replace image
+                    </span>
                   )}
                 </label>
               </div>
-              {fileUploadError ? (
-                <span className="text-red-700">
-                  Error uploading image (image must be less than 2MB)
-                </span>
-              ) : filePerc > 0 && filePerc < 100 ? (
-                <div className="relative pt-1">
-                  <div className="flex mb-2 items-center justify-between">
-                    <div>
-                      <span className="text-slate-700">{`Uploading ${filePerc}%`}</span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-slate-700">{`${filePerc}%`}</span>
-                    </div>
+              {uploadError ? (
+                <p className="text-rose-600 text-xs">{uploadError}</p>
+              ) : uploading ? (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs text-zinc-500">
+                    <span>Uploading</span>
+                    <span>{uploadProgress}%</span>
                   </div>
-                  <div className="overflow-hidden h-2 mb-4 text-xs flex rounded bg-red-200">
+                  <div className="overflow-hidden h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800">
                     <div
-                      style={{ width: `${filePerc}%` }}
-                      className="shadow-none flex flex-col text-center whitespace-nowrap text-white justify-center bg-red-700"
-                    ></div>
+                      style={{ width: `${uploadProgress}%` }}
+                      className="h-full bg-gradient-to-r from-rose-500 to-pink-600 transition-all"
+                    />
                   </div>
                 </div>
-              ) : filePerc === 100 ? (
-                <span className="text-green-700">
-                  Image successfully uploaded!
-                </span>
-              ) : (
-                ""
-              )}
+              ) : uploadProgress === 100 ? (
+                <p className="text-emerald-600 dark:text-emerald-400 text-xs">
+                  Image uploaded!
+                </p>
+              ) : null}
+
               <div>
                 <label
-                  className="block text-pink-600 text-md font-bold"
-                  htmlFor="title"
+                  className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                  htmlFor="edit-title"
                 >
                   Title
                 </label>
                 <input
                   type="text"
                   name="title"
-                  id="title"
+                  id="edit-title"
                   value={formData.title}
                   onChange={handleChange}
-                  className="shadow appearance-none border rounded w-full p-2 leading-tight focus:outline-none focus:shadow-outline"
+                  required
+                  className={fieldClass}
                 />
               </div>
               <div>
                 <label
-                  className="block text-pink-600 text-md font-bold"
-                  htmlFor="description"
+                  className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                  htmlFor="edit-description"
                 >
                   Description
                 </label>
                 <textarea
                   name="description"
-                  id="description"
+                  id="edit-description"
+                  rows={3}
                   value={formData.description}
                   onChange={handleChange}
-                  className="shadow appearance-none border rounded w-full p-2 leading-tight focus:outline-none focus:shadow-outline"
-                ></textarea>
+                  required
+                  className={fieldClass}
+                />
               </div>
               <div>
                 <label
-                  className="block text-pink-600 text-md font-bold"
-                  htmlFor="status"
+                  className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                  htmlFor="edit-status"
                 >
                   Status
                 </label>
                 <select
                   name="status"
-                  id="status"
+                  id="edit-status"
                   value={formData.status}
                   onChange={handleChange}
-                  className="shadow appearance-none border rounded w-full p-2 leading-tight focus:outline-none focus:shadow-outline"
+                  className={fieldClass}
                 >
                   <option value="active">Active</option>
                   <option value="inactive">Inactive</option>
                 </select>
               </div>
-
-              <div className="flex items-center justify-between">
+              {error && <p className="text-rose-600 text-xs">{error}</p>}
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
                 <button
                   type="submit"
-                  className="bg-pink-600 border border-pink-600 text-white font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline hover:border hover:border-pink-600 hover:text-pink-600 hover:bg-white"
+                  disabled={loading || uploading}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-rose-500 to-pink-600 text-white text-xs font-semibold shadow-sm hover:opacity-95 disabled:opacity-50"
                 >
-                  {loading ? "Loading..." : "Submit"}
+                  {loading ? "Saving..." : "Save Changes"}
                 </button>
               </div>
             </form>
@@ -513,28 +527,49 @@ const AccountPage = () => {
         </div>
       )}
 
+      {/* Delete Modal */}
       {isDelete && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 ">
-          <div className="bg-white p-6 relative top-0 h-fit w-96">
-            <button
-              onClick={handleCloseModal}
-              className="absolute top-2 right-2 text-gray-600 hover:text-gray-900 text-2xl"
-            >
-              <FaTimes />
-            </button>
-            <h2 className="text-2xl text-center text-pink-600 font-bold">
-              Delete Photo
-            </h2>
-            <p className="my-8">Are you sure to delete this photo?</p>
-            <div className="flex items-center justify-end space-x-4 my-2">
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={handleCloseModal}
+        >
+          <div
+            className="bg-white dark:bg-[#14141A] border border-zinc-200/80 dark:border-zinc-800 p-6 relative w-full max-w-sm rounded-3xl shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                Delete Photo
+              </h2>
               <button
-                onClick={handleConfirmDelete}
-                className="bg-red-500 text-white rounded-md px-4 py-1"
+                type="button"
+                aria-label="Close delete modal"
+                onClick={handleCloseModal}
+                className="h-8 w-8 rounded-full border border-zinc-200 dark:border-zinc-800 flex items-center justify-center text-zinc-500"
               >
-                {loading ? "Loading..." : "Delete"}
+                <FaTimes />
               </button>
-              <button className="bg-gray-500 text-white rounded-md px-4 py-1">
+            </div>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Are you sure you want to delete &quot;{selectedPost?.title}&quot;? This
+              action cannot be undone.
+            </p>
+            {error && <p className="text-rose-600 text-xs">{error}</p>}
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
                 Cancel
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50"
+              >
+                {loading ? "Deleting..." : "Delete"}
               </button>
             </div>
           </div>

@@ -1,47 +1,45 @@
-import { useEffect, useState } from "react";
-import axios from "../api/axios";
+import { useCallback, useEffect, useState } from "react";
+import axios, { getApiErrorMessage } from "../api/axios";
 import socket from "../api/socket";
+import { removeById, updateById, upsertById } from "../utils/filters";
 
 export const useUsersHook = () => {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    fetchUsers();
-  }, []);
-
-  const fetchUsers = async () => {
+  const fetchUsers = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
       const response = await axios.get("/users");
-      setUsers(response.data.data);
-      setLoading(false);
-    } catch (error) {
-      setError(error);
+      const data = response.data?.data;
+      setUsers(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to load users."));
+      setUsers([]);
+    } finally {
       setLoading(false);
     }
-  };
-
-  const handleUserCreated = (newUser) => {
-    setUsers((prevUsers) => [...prevUsers, newUser]);
-  };
-
-  const handleUserUpdated = (updatedUser) => {
-    setUsers((prevUsers) =>
-      prevUsers.map((user) =>
-        user._id === updatedUser._id ? updatedUser : user
-      )
-    );
-  };
-
-  const handleUserDeleted = (deletedUserId) => {
-    setUsers((prevUsers) =>
-      prevUsers.filter((user) => user._id !== deletedUserId)
-    );
-  };
+  }, []);
 
   useEffect(() => {
+    fetchUsers();
+  }, [fetchUsers]);
+
+  useEffect(() => {
+    const handleUserCreated = (newUser) => {
+      setUsers((prev) => upsertById(prev, newUser));
+    };
+
+    const handleUserUpdated = (updatedUser) => {
+      setUsers((prev) => updateById(prev, updatedUser));
+    };
+
+    const handleUserDeleted = (deletedUserId) => {
+      setUsers((prev) => removeById(prev, deletedUserId));
+    };
+
     socket.on("userCreated", handleUserCreated);
     socket.on("userUpdated", handleUserUpdated);
     socket.on("userDeleted", handleUserDeleted);
@@ -53,5 +51,5 @@ export const useUsersHook = () => {
     };
   }, []);
 
-  return { users, loading, error };
+  return { users, loading, error, fetchUsers };
 };

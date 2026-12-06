@@ -1,9 +1,20 @@
-export const sendError = (res, statusCode, message, error = null) => {
+import { getRequestContext } from "../core/context.js";
+
+export const sendError = (
+  res,
+  statusCode,
+  message,
+  error = null,
+  errorCode = undefined
+) => {
+  const { traceId } = getRequestContext();
   const errorResponse = {
     success: false,
-    statusCode: statusCode,
-    message: message,
-    error: error,
+    statusCode,
+    message,
+    error,
+    ...(errorCode ? { errorCode } : {}),
+    ...(traceId ? { traceId } : {}),
   };
   return res.status(statusCode).json(errorResponse);
 };
@@ -11,9 +22,9 @@ export const sendError = (res, statusCode, message, error = null) => {
 export const sendSuccess = (res, statusCode, message, data = null) => {
   const successResponse = {
     success: true,
-    statusCode: statusCode,
-    message: message,
-    data: data,
+    statusCode,
+    message,
+    data,
   };
   return res.status(statusCode).json(successResponse);
 };

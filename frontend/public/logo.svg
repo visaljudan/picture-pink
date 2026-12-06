@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="pp-rady-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB7185" />
+      <stop offset="50%" stop-color="#EC4899" />
+      <stop offset="100%" stop-color="#BE185D" />
+    </linearGradient>
+    <linearGradient id="pp-rady-shine" x1="12" y1="8" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded app badge -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#pp-rady-bg)" />
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#pp-rady-shine)" />
+
+  <!-- Subtle camera viewfinder corners -->
+  <path
+    d="M15 21V16.5C15 15.67 15.67 15 16.5 15H21M43 15H47.5C48.33 15 49 15.67 49 16.5V21M49 43V47.5C49 48.33 48.33 49 47.5 49H43M21 49H16.5C15.67 49 15 48.33 15 47.5V43"
+    stroke="#FFFFFF"
+    stroke-opacity="0.55"
+    stroke-width="2.4"
+    stroke-linecap="round"
+  />
+
+  <!-- Stylized 'R' (Rady) + lens aperture accent -->
+  <path
+    d="M23.5 44V21.5H33.5C38.4 21.5 41.5 24.3 41.5 28.6C41.5 32.1 39.4 34.7 35.8 35.4L42 44H36.3L30.8 36H28.2V44H23.5ZM28.2 31.8H33C35.3 31.8 36.7 30.6 36.7 28.7C36.7 26.7 35.3 25.6 33 25.6H28.2V31.8Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Pink/white shutter sparkle dot -->
+  <circle cx="44.5" cy="19.5" r="2.7" fill="#FFF1F2" />
+</svg>

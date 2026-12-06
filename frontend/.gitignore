@@ -22,4 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-.evn
+.env
+.env.local
+.env.*.local
