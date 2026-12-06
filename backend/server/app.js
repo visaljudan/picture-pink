@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
@@ -24,6 +25,36 @@ import contactRouter from "./routes/contact.route.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const LANDING_PAGE_PATH = path.join(__dirname, "views", "index.html");
+
+const FALLBACK_LANDING_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Picture Pink API</title>
+  </head>
+  <body style="font-family:system-ui,sans-serif;background:#0b0b0f;color:#f4f4f5;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;">
+    <main style="max-width:520px;text-align:center;">
+      <h1 style="margin:0 0 8px;">Picture Pink API</h1>
+      <p style="color:#a1a1aa;margin:0 0 20px;">REST API Gateway managed by Rady.</p>
+      <p>
+        <a href="/api-docs" style="color:#fb7185;margin-right:16px;">Swagger UI</a>
+        <a href="/api-docs-json" style="color:#fb7185;margin-right:16px;">OpenAPI JSON</a>
+        <a href="/health" style="color:#fb7185;">Health</a>
+      </p>
+    </main>
+  </body>
+</html>`;
+
+const loadLandingPageHtml = () => {
+  try {
+    return fs.readFileSync(LANDING_PAGE_PATH, "utf8");
+  } catch {
+    return FALLBACK_LANDING_HTML;
+  }
+};
+
+const LANDING_PAGE_HTML = loadLandingPageHtml();
 
 /**
  * Pure Express application factory (decoupled from port binding & DB boot for testability).
@@ -75,7 +106,7 @@ export const createApp = (options = {}) => {
 
   // Root API Gateway landing page (links to /api-docs, /api-docs-json, /health)
   app.get("/", (_req, res) => {
-    return res.sendFile(LANDING_PAGE_PATH);
+    return res.status(200).type("html").send(LANDING_PAGE_HTML);
   });
 
   // Interactive OpenAPI 3.0 / Swagger UI documentation

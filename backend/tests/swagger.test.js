@@ -237,7 +237,7 @@ test("createSwaggerAuthMiddleware protects docs when SWAGGER_USER and SWAGGER_PA
 });
 
 test("Vercel serverless handler (api/index.js) serves /, /health/liveness, and /api-docs-json", async () => {
-  const server = createServer((req, res) => void vercelHandler(req, res));
+  const server = createServer(vercelHandler);
 
   const rootRes = await requestRaw(server, { path: "/" });
   assert.equal(rootRes.status, 200);

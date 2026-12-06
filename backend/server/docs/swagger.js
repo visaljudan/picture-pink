@@ -61,9 +61,20 @@ const resolveRequestBaseUrl = (req) => {
   return `${proto}://${host}`;
 };
 
+const SWAGGER_CDN_BASE = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14";
+
 const swaggerUiOptions = {
   explorer: false,
   customSiteTitle: "Picture Pink API | Swagger UI",
+  ...(process.env.VERCEL
+    ? {
+        customCssUrl: `${SWAGGER_CDN_BASE}/swagger-ui.css`,
+        customJs: [
+          `${SWAGGER_CDN_BASE}/swagger-ui-bundle.js`,
+          `${SWAGGER_CDN_BASE}/swagger-ui-standalone-preset.js`,
+        ],
+      }
+    : {}),
   customCss: `
     .swagger-ui .topbar {
       background: linear-gradient(135deg, #0b0b0f 0%, #1c1018 65%, #3b0d24 100%);
