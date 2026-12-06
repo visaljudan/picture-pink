@@ -13,6 +13,7 @@ import { setAppShuttingDown } from "../server/config/env.js";
 import { setIOForTesting } from "../server/core/socket.js";
 import jwt from "jsonwebtoken";
 import User from "../server/models/user.model.js";
+import Category from "../server/models/category.model.js";
 import Post from "../server/models/post.model.js";
 import Save from "../server/models/save.model.js";
 import Contact from "../server/models/contact.model.js";
@@ -23,6 +24,7 @@ import Contact from "../server/models/contact.model.js";
  */
 const store = {
   users: new Map(),
+  categories: new Map(),
   posts: new Map(),
   saves: new Map(),
   contacts: new Map(),
@@ -35,6 +37,9 @@ const makeQuery = (resolver) => {
     selectSpec: null,
     populates: [],
     sortSpec: null,
+    skipCount: 0,
+    limitCount: null,
+    isLean: false,
   };
 
   const query = {
@@ -56,6 +61,18 @@ const makeQuery = (resolver) => {
       state.sortSpec = spec;
       return query;
     },
+    skip(n) {
+      state.skipCount = n;
+      return query;
+    },
+    limit(n) {
+      state.limitCount = n;
+      return query;
+    },
+    lean() {
+      state.isLean = true;
+      return query;
+    },
     then(onFulfilled, onRejected) {
       return Promise.resolve().then(() => resolver(state)).then(onFulfilled, onRejected);
     },
@@ -75,24 +92,64 @@ const matchesFilter = (doc, filter = {}) => {
     }
 
     const val = doc[key];
-    if (cond && typeof cond === "object" && !(cond instanceof mongoose.Types.ObjectId) && !(cond instanceof RegExp)) {
+    if (
+      cond &&
+      typeof cond === "object" &&
+      !(cond instanceof mongoose.Types.ObjectId) &&
+      !(cond instanceof RegExp) &&
+      !(cond instanceof Date)
+    ) {
       if ("$regex" in cond) {
         const regex = cond.$regex instanceof RegExp ? cond.$regex : new RegExp(cond.$regex, cond.$options);
-        if (typeof val !== "string" || !regex.test(val)) return false;
+        if (Array.isArray(val)) {
+          if (!val.some((el) => typeof el === "string" && regex.test(el))) return false;
+        } else if (typeof val !== "string" || !regex.test(val)) {
+          return false;
+        }
       }
       if ("$ne" in cond) {
-        if (String(val) === String(cond.$ne)) return false;
+        if (val === cond.$ne || (val !== undefined && String(val) === String(cond.$ne))) {
+          return false;
+        }
       }
       if ("$in" in cond) {
         const set = cond.$in.map(String);
         if (!set.includes(String(val))) return false;
       }
+      if ("$gte" in cond) {
+        if (new Date(val).getTime() < new Date(cond.$gte).getTime()) return false;
+      }
+      if ("$lt" in cond) {
+        if (new Date(val).getTime() >= new Date(cond.$lt).getTime()) return false;
+      }
+      continue;
+    }
+
+    if (typeof cond === "boolean") {
+      if (Boolean(val) !== cond) return false;
+      continue;
+    }
+
+    if (Array.isArray(val)) {
+      if (!val.some((el) => String(el) === String(cond))) return false;
       continue;
     }
 
     if (String(val) !== String(cond)) return false;
   }
   return true;
+};
+
+const applySortAndSlice = (items, { sortSpec, skipCount, limitCount }) => {
+  const result = [...items];
+  if (sortSpec && "createdAt" in sortSpec) {
+    const dir = sortSpec.createdAt >= 0 ? 1 : -1;
+    result.sort((a, b) => (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir);
+  }
+  const start = skipCount || 0;
+  return limitCount !== null && limitCount !== undefined
+    ? result.slice(start, start + limitCount)
+    : result.slice(start);
 };
 
 const cloneUser = (raw, { includePassword = false, includeToken = false } = {}) => {
@@ -137,6 +194,11 @@ const hydratePost = (raw, populates = []) => {
         const found = store.users.get(String(uId));
         copy.user_id = found ? cloneUser(found) : null;
       }
+      if (pop.path === "reviewedBy" && copy.reviewedBy) {
+        const rId = typeof copy.reviewedBy === "object" ? copy.reviewedBy._id : copy.reviewedBy;
+        const found = store.users.get(String(rId));
+        copy.reviewedBy = found ? cloneUser(found) : null;
+      }
     }
   };
 
@@ -155,6 +217,10 @@ const hydratePost = (raw, populates = []) => {
     const stored = {
       ...this,
       user_id: typeof this.user_id === "object" && this.user_id ? this.user_id._id : this.user_id,
+      reviewedBy:
+        typeof this.reviewedBy === "object" && this.reviewedBy
+          ? this.reviewedBy._id
+          : this.reviewedBy ?? null,
       updatedAt: new Date().toISOString(),
     };
     delete stored.save;
@@ -222,6 +288,7 @@ const installModelMocks = () => {
   originals.userFindOne = User.findOne;
   originals.userFindById = User.findById;
   originals.userFindByIdAndDelete = User.findByIdAndDelete;
+  originals.userExists = User.exists;
 
   User.prototype.save = async function () {
     const id = String(this._id || new mongoose.Types.ObjectId());
@@ -276,26 +343,47 @@ const installModelMocks = () => {
     return cloneUser(found);
   };
 
+  User.exists = async (filter = {}) => {
+    const found = Array.from(store.users.values()).find((u) => matchesFilter(u, filter));
+    return found ? { _id: found._id } : null;
+  };
+
   // Post mocks
   originals.postSave = Post.prototype.save;
   originals.postFind = Post.find;
+  originals.postFindOne = Post.findOne;
   originals.postFindById = Post.findById;
   originals.postFindByIdAndDelete = Post.findByIdAndDelete;
   originals.postDeleteMany = Post.deleteMany;
+  originals.postCountDocuments = Post.countDocuments;
+  originals.postUpdateMany = Post.updateMany;
+
+  let postTimestampTick = 0;
 
   Post.prototype.save = async function () {
     const id = String(this._id || new mongoose.Types.ObjectId());
     this._id = id;
-    const now = new Date().toISOString();
+    postTimestampTick += 1;
+    const now = new Date(Date.now() + postTimestampTick * 1000).toISOString();
     const record = {
       _id: id,
       user_id: String(this.user_id),
       title: this.title,
       description: this.description,
+      category: this.category || "Other",
+      tags: Array.isArray(this.tags) ? [...this.tags] : [],
+      source_url: this.source_url ?? "",
+      portfolio_url: this.portfolio_url ?? "",
+      credit: this.credit ?? "",
       status: this.status || "active",
       approve: this.approve || "pending",
       image: this.image,
-      createdAt: now,
+      reviewedBy: this.reviewedBy ? String(this.reviewedBy) : null,
+      reviewedAt: this.reviewedAt ?? null,
+      rejectionReason: this.rejectionReason ?? "",
+      isDeleted: Boolean(this.isDeleted),
+      deletedAt: this.deletedAt ?? null,
+      createdAt: this.createdAt ? new Date(this.createdAt).toISOString() : now,
       updatedAt: now,
     };
     store.posts.set(id, record);
@@ -303,17 +391,26 @@ const installModelMocks = () => {
   };
 
   Post.find = (filter = {}) =>
-    makeQuery(({ populates }) =>
-      Array.from(store.posts.values())
-        .filter((p) => matchesFilter(p, filter))
-        .map((p) => hydratePost(p, populates))
-    );
+    makeQuery((qState) => {
+      const matched = Array.from(store.posts.values()).filter((p) => matchesFilter(p, filter));
+      const paged = applySortAndSlice(matched, qState);
+      return paged.map((p) => hydratePost(p, qState.populates));
+    });
+
+  Post.findOne = (filter = {}) =>
+    makeQuery(({ populates }) => {
+      const found = Array.from(store.posts.values()).find((p) => matchesFilter(p, filter));
+      return found ? hydratePost(found, populates) : null;
+    });
 
   Post.findById = (id) =>
     makeQuery(({ populates }) => {
       const found = store.posts.get(String(id));
       return found ? hydratePost(found, populates) : null;
     });
+
+  Post.countDocuments = async (filter = {}) =>
+    Array.from(store.posts.values()).filter((p) => matchesFilter(p, filter)).length;
 
   Post.findByIdAndDelete = async (id) => {
     const found = store.posts.get(String(id));
@@ -332,6 +429,98 @@ const installModelMocks = () => {
     }
     return { deletedCount };
   };
+
+  Post.updateMany = async (filter = {}, update = {}) => {
+    let modifiedCount = 0;
+    const setFields = update.$set || update;
+    for (const [id, p] of Array.from(store.posts.entries())) {
+      if (matchesFilter(p, filter)) {
+        store.posts.set(id, { ...p, ...setFields, updatedAt: new Date().toISOString() });
+        modifiedCount += 1;
+      }
+    }
+    return { modifiedCount };
+  };
+
+  // Category mocks
+  originals.categorySave = Category.prototype.save;
+  originals.categoryFind = Category.find;
+  originals.categoryFindOne = Category.findOne;
+  originals.categoryFindById = Category.findById;
+  originals.categoryFindByIdAndDelete = Category.findByIdAndDelete;
+  originals.categoryCountDocuments = Category.countDocuments;
+
+  const hydrateCategory = (raw) => {
+    if (!raw) return null;
+    const copy = { ...raw };
+    copy.save = async function () {
+      const stored = {
+        ...this,
+        updatedAt: new Date().toISOString(),
+      };
+      delete stored.save;
+      delete stored.toObject;
+      store.categories.set(String(this._id), stored);
+      return this;
+    };
+    copy.toObject = () => {
+      const obj = { ...copy };
+      delete obj.save;
+      delete obj.toObject;
+      return obj;
+    };
+    return copy;
+  };
+
+  Category.prototype.save = async function () {
+    const id = String(this._id || new mongoose.Types.ObjectId());
+    this._id = id;
+    const now = new Date().toISOString();
+    const record = {
+      _id: id,
+      name: this.name,
+      slug: this.slug,
+      description: this.description ?? "",
+      order: typeof this.order === "number" ? this.order : 0,
+      isActive: this.isActive !== false,
+      isDefault: Boolean(this.isDefault),
+      createdAt: this.createdAt ? new Date(this.createdAt).toISOString() : now,
+      updatedAt: now,
+    };
+    store.categories.set(id, record);
+    return hydrateCategory(record);
+  };
+
+  Category.find = (filter = {}) =>
+    makeQuery(() =>
+      Array.from(store.categories.values())
+        .filter((c) => matchesFilter(c, filter))
+        .map((c) => hydrateCategory(c))
+    );
+
+  Category.findOne = (filter = {}) =>
+    makeQuery(() => {
+      const found = Array.from(store.categories.values()).find((c) =>
+        matchesFilter(c, filter)
+      );
+      return found ? hydrateCategory(found) : null;
+    });
+
+  Category.findById = (id) =>
+    makeQuery(() => {
+      const found = store.categories.get(String(id));
+      return found ? hydrateCategory(found) : null;
+    });
+
+  Category.findByIdAndDelete = async (id) => {
+    const found = store.categories.get(String(id));
+    if (!found) return null;
+    store.categories.delete(String(id));
+    return hydrateCategory(found);
+  };
+
+  Category.countDocuments = async (filter = {}) =>
+    Array.from(store.categories.values()).filter((c) => matchesFilter(c, filter)).length;
 
   // Save mocks
   originals.saveSave = Save.prototype.save;
@@ -422,12 +611,23 @@ const restoreModelMocks = () => {
   User.findOne = originals.userFindOne;
   User.findById = originals.userFindById;
   User.findByIdAndDelete = originals.userFindByIdAndDelete;
+  User.exists = originals.userExists;
 
   Post.prototype.save = originals.postSave;
   Post.find = originals.postFind;
+  Post.findOne = originals.postFindOne;
   Post.findById = originals.postFindById;
   Post.findByIdAndDelete = originals.postFindByIdAndDelete;
   Post.deleteMany = originals.postDeleteMany;
+  Post.countDocuments = originals.postCountDocuments;
+  Post.updateMany = originals.postUpdateMany;
+
+  Category.prototype.save = originals.categorySave;
+  Category.find = originals.categoryFind;
+  Category.findOne = originals.categoryFindOne;
+  Category.findById = originals.categoryFindById;
+  Category.findByIdAndDelete = originals.categoryFindByIdAndDelete;
+  Category.countDocuments = originals.categoryCountDocuments;
 
   Save.prototype.save = originals.saveSave;
   Save.find = originals.saveFind;
@@ -582,13 +782,31 @@ const signupAndPromoteAdmin = async (email = "admin@example.com") => {
   return signin.body.data;
 };
 
+const roomEmissions = [];
+
+const createRoomMockIo = () => ({
+  emit(event, data) {
+    emittedEvents.push({ event, data });
+  },
+  to(room) {
+    const exceptRooms = [];
+    const chain = {
+      except(excluded) {
+        exceptRooms.push(excluded);
+        return chain;
+      },
+      emit(event, data) {
+        roomEmissions.push({ room, exceptRooms: [...exceptRooms], event, data });
+        emittedEvents.push({ room, event, data });
+      },
+    };
+    return chain;
+  },
+});
+
 before(async () => {
   installModelMocks();
-  setIOForTesting({
-    emit(event, data) {
-      emittedEvents.push({ event, data });
-    },
-  });
+  setIOForTesting(createRoomMockIo());
 
   const app = createApp({ nodeEnv: "test", corsOrigins: "*" });
   server = createServer(app);
@@ -601,10 +819,12 @@ after(async () => {
 
 beforeEach(() => {
   store.users.clear();
+  store.categories.clear();
   store.posts.clear();
   store.saves.clear();
   store.contacts.clear();
   emittedEvents.length = 0;
+  roomEmissions.length = 0;
 });
 
 test("Health probes, security headers, X-Trace-Id, 404, and malformed JSON", async () => {
@@ -1195,4 +1415,595 @@ test("Security hardening: mass assignment, NoSQL injection, expired/none JWTs, p
   } finally {
     setAppShuttingDown(false);
   }
+});
+
+test("Post module Phases 1-3: visibility filtering, room-scoped sockets, re-approval on edit, detail endpoint, pagination, moderation metadata, and soft-delete restore", async () => {
+  const admin = await signupAndPromoteAdmin("rady@picturepink.com");
+  const alice = (
+    await api("/api/auth/signup", {
+      method: "POST",
+      body: { name: "Alice", email: "alice@example.com", password: "password123" },
+    })
+  ).body.data;
+  const bob = (
+    await api("/api/auth/signup", {
+      method: "POST",
+      body: { name: "Bob", email: "bob@example.com", password: "password123" },
+    })
+  ).body.data;
+
+  // 1. Alice submits a pending post -> room-scoped socket MUST NOT emit to public room
+  roomEmissions.length = 0;
+  const pending = (
+    await api("/api/posts", {
+      method: "POST",
+      token: alice.token,
+      body: {
+        title: "Pending Sunset",
+        description: "Waiting for review",
+        image: "https://firebasestorage.googleapis.com/v0/b/demo/o/1.png",
+      },
+    })
+  ).body.data;
+  assert.equal(pending.approve, "pending");
+  assert.equal(
+    roomEmissions.some((e) => e.room === "public"),
+    false,
+    "Pending post must never be emitted to public socket room"
+  );
+  assert.ok(roomEmissions.some((e) => e.room === "admin" && e.event === "postCreated"));
+  assert.ok(roomEmissions.some((e) => e.room === `user:${alice._id}` && e.event === "postCreated"));
+
+  // 2. Public GET /api/posts hides pending posts; Admin sees them with creator email
+  const publicFeedBefore = await api("/api/posts");
+  assert.equal(publicFeedBefore.status, 200);
+  assert.equal(publicFeedBefore.body.data.length, 0);
+
+  const adminFeed = await api("/api/posts", { token: admin.token });
+  assert.equal(adminFeed.status, 200);
+  assert.equal(adminFeed.body.data.length, 1);
+  assert.equal(adminFeed.body.data[0].user_id.email, "alice@example.com");
+
+  // 3. GET /api/posts/:id hides pending post from non-owner (404), shows to owner & admin
+  assert.equal((await api(`/api/posts/${pending._id}`)).status, 404);
+  assert.equal((await api(`/api/posts/${pending._id}`, { token: bob.token })).status, 404);
+  assert.equal((await api(`/api/posts/${pending._id}`, { token: alice.token })).status, 200);
+  assert.equal((await api(`/api/posts/${pending._id}`, { token: admin.token })).status, 200);
+
+  // 4. Admin approves -> emits to public room WITHOUT creator email, visible on GET /api/posts & /:id
+  roomEmissions.length = 0;
+  const approvedRes = await api(`/api/posts/${pending._id}`, {
+    method: "PUT",
+    token: admin.token,
+    body: { approve: "approved" },
+  });
+  assert.equal(approvedRes.status, 200);
+  assert.equal(approvedRes.body.data.approve, "approved");
+  assert.ok(approvedRes.body.data.reviewedAt);
+  assert.equal(approvedRes.body.data.reviewedBy._id, admin._id);
+
+  const publicBroadcast = roomEmissions.find((e) => e.room === "public" && e.event === "postUpdated");
+  assert.ok(publicBroadcast);
+  assert.equal("email" in publicBroadcast.data.user_id, false);
+
+  const publicFeedAfter = await api("/api/posts");
+  assert.equal(publicFeedAfter.body.data.length, 1);
+  assert.equal("email" in publicFeedAfter.body.data[0].user_id, false);
+
+  const publicDetail = await api(`/api/posts/${pending._id}`);
+  assert.equal(publicDetail.status, 200);
+  assert.equal("email" in publicDetail.body.data.user_id, false);
+
+  // 5. P0 Moderation bypass fix: toggling status alone keeps approval, editing content resets to pending
+  const statusOnly = await api(`/api/posts/${pending._id}`, {
+    method: "PUT",
+    token: alice.token,
+    body: { status: "inactive" },
+  });
+  assert.equal(statusOnly.status, 200);
+  assert.equal(statusOnly.body.data.approve, "approved");
+  assert.equal(statusOnly.body.data.status, "inactive");
+  // Becoming inactive removes it from public room
+  assert.ok(roomEmissions.some((e) => e.room === "public" && e.event === "postDeleted"));
+
+  // Re-activate then edit title -> MUST reset approve back to pending!
+  await api(`/api/posts/${pending._id}`, {
+    method: "PUT",
+    token: alice.token,
+    body: { status: "active" },
+  });
+  roomEmissions.length = 0;
+  const contentEdited = await api(`/api/posts/${pending._id}`, {
+    method: "PUT",
+    token: alice.token,
+    body: { title: "Swapped Title After Approval" },
+  });
+  assert.equal(contentEdited.status, 200);
+  assert.equal(contentEdited.body.data.approve, "pending");
+  assert.equal(contentEdited.body.data.reviewedBy, null);
+  assert.ok(roomEmissions.some((e) => e.room === "public" && e.event === "postDeleted"));
+
+  // 6. Admin unapproves with rejectionReason -> persisted and cleared on re-approve
+  const rejected = await api(`/api/posts/${pending._id}`, {
+    method: "PUT",
+    token: admin.token,
+    body: { approve: "unapproved", rejectionReason: "Blurry photo, please re-upload" },
+  });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.body.data.rejectionReason, "Blurry photo, please re-upload");
+
+  const reApproved = await api(`/api/posts/${pending._id}`, {
+    method: "PUT",
+    token: admin.token,
+    body: { approve: "approved" },
+  });
+  assert.equal(reApproved.status, 200);
+  assert.equal(reApproved.body.data.rejectionReason, "");
+
+  // 7. Pagination, server-side search (?q=), and sorting
+  const post2 = (
+    await api("/api/posts", {
+      method: "POST",
+      token: admin.token,
+      body: {
+        title: "Cherry Blossom Garden",
+        description: "Spring in Kyoto",
+        approve: "approved",
+        image: "https://firebasestorage.googleapis.com/v0/b/demo/o/2.png",
+      },
+    })
+  ).body.data;
+  const post3 = (
+    await api("/api/posts", {
+      method: "POST",
+      token: admin.token,
+      body: {
+        title: "Ocean Horizon",
+        description: "Deep blue waves",
+        approve: "approved",
+        image: "https://firebasestorage.googleapis.com/v0/b/demo/o/3.png",
+      },
+    })
+  ).body.data;
+
+  const page1 = await api("/api/posts?page=1&limit=2");
+  assert.equal(page1.status, 200);
+  assert.equal(page1.body.data.length, 2);
+  assert.equal(page1.body.meta.total, 3);
+  assert.equal(page1.body.meta.totalPages, 2);
+  assert.equal(page1.body.meta.hasMore, true);
+
+  const page2 = await api("/api/posts?page=2&limit=2");
+  assert.equal(page2.body.data.length, 1);
+  assert.equal(page2.body.meta.hasMore, false);
+
+  const searchRes = await api("/api/posts?q=Kyoto");
+  assert.equal(searchRes.status, 200);
+  assert.equal(searchRes.body.data.length, 1);
+  assert.equal(searchRes.body.data[0]._id, post2._id);
+
+  const oldestFirst = await api("/api/posts?sort=oldest");
+  assert.equal(oldestFirst.body.data[0]._id, pending._id);
+  assert.equal(oldestFirst.body.data[2]._id, post3._id);
+
+  // 8. Soft-delete hides post from GET and saves; Admin can restore; non-admin restore -> 403
+  const delRes = await api(`/api/posts/${post3._id}`, {
+    method: "DELETE",
+    token: admin.token,
+  });
+  assert.equal(delRes.status, 200);
+  assert.equal((await api(`/api/posts/${post3._id}`)).status, 404);
+  assert.equal(store.posts.get(post3._id).isDeleted, true);
+
+  // Cannot save a soft-deleted post
+  const saveDeletedPost = await api("/api/saves", {
+    method: "POST",
+    token: bob.token,
+    body: { user_id: bob._id, post_id: post3._id },
+  });
+  assert.equal(saveDeletedPost.status, 404);
+
+  // Non-admin restore rejected with 403
+  assert.equal(
+    (await api(`/api/posts/${post3._id}/restore`, { method: "POST", token: alice.token })).status,
+    403
+  );
+
+  // Admin restores deleted post -> back on public gallery
+  const restored = await api(`/api/posts/${post3._id}/restore`, {
+    method: "POST",
+    token: admin.token,
+  });
+  assert.equal(restored.status, 200);
+  assert.equal((await api(`/api/posts/${post3._id}`)).status, 200);
+
+  // 9. Hardened URL & boundary validation
+  const ssrfAttempt = await api("/api/posts", {
+    method: "POST",
+    token: alice.token,
+    body: {
+      title: "SSRF",
+      description: "Internal host",
+      image: "http://127.0.0.1:5000/secret.png",
+    },
+  });
+  assert.equal(ssrfAttempt.status, 422);
+
+  const tooLongTitle = await api("/api/posts", {
+    method: "POST",
+    token: alice.token,
+    body: {
+      title: "a".repeat(201),
+      description: "Valid desc",
+      image: "https://example.com/a.png",
+    },
+  });
+  assert.equal(tooLongTitle.status, 422);
+
+  const nonStringTitle = await api("/api/posts", {
+    method: "POST",
+    token: alice.token,
+    body: {
+      title: 12345,
+      description: "Valid desc",
+      image: "https://example.com/a.png",
+    },
+  });
+  assert.equal(nonStringTitle.status, 400);
+});
+
+test("Posts categories, tags, attribution metadata, filtering, /meta endpoint, and re-approval", async () => {
+  const admin = await signupAndPromoteAdmin("meta-admin@example.com");
+  const creatorRes = await api("/api/auth/signup", {
+    method: "POST",
+    body: { name: "Mina Park", email: "mina-meta@example.com", password: "password123" },
+  });
+  const creator = creatorRes.body.data;
+
+  // 1. Validation rejections: javascript: URL, private URL, >8 tags, invalid tag, invalid category
+  const xssSource = await api("/api/posts", {
+    method: "POST",
+    token: creator.token,
+    body: {
+      title: "Bad Source",
+      description: "Attempt XSS link",
+      image: "https://example.com/ok.png",
+      source_url: "javascript:alert(1)",
+    },
+  });
+  assert.equal(xssSource.status, 422);
+
+  const privatePortfolio = await api("/api/posts", {
+    method: "POST",
+    token: creator.token,
+    body: {
+      title: "Bad Portfolio",
+      description: "Attempt localhost link",
+      image: "https://example.com/ok.png",
+      portfolio_url: "http://127.0.0.1:3000/me",
+    },
+  });
+  assert.equal(privatePortfolio.status, 422);
+
+  const tooManyTags = await api("/api/posts", {
+    method: "POST",
+    token: creator.token,
+    body: {
+      title: "Too Many Tags",
+      description: "9 tags",
+      image: "https://example.com/ok.png",
+      tags: ["a", "b", "c", "d", "e", "f", "g", "h", "i"],
+    },
+  });
+  assert.equal(tooManyTags.status, 422);
+
+  const invalidTagChars = await api("/api/posts", {
+    method: "POST",
+    token: creator.token,
+    body: {
+      title: "Invalid Tag",
+      description: "Has spaces and punctuation",
+      image: "https://example.com/ok.png",
+      tags: ["pastel", "bad tag!"],
+    },
+  });
+  assert.equal(invalidTagChars.status, 422);
+
+  const invalidCategory = await api("/api/posts", {
+    method: "POST",
+    token: creator.token,
+    body: {
+      title: "Invalid Category",
+      description: "Not in enum",
+      image: "https://example.com/ok.png",
+      category: "SciFi",
+    },
+  });
+  assert.equal(invalidCategory.status, 422);
+
+  // 2. Create posts with normalized tags, category, credit, source_url, portfolio_url
+  const p1Res = await api("/api/posts", {
+    method: "POST",
+    token: admin.token,
+    body: {
+      user_id: creator._id,
+      title: "Blush Travertine",
+      description: "Afternoon shadows",
+      category: "Architecture",
+      tags: [" #Pastel ", "Golden-Hour", "pastel", "concrete"],
+      credit: "Mina Park · Fujifilm X-T5",
+      source_url: "https://unsplash.com/photos/blush-1",
+      portfolio_url: "https://minapark.studio",
+      approve: "approved",
+      image: "https://example.com/arch.png",
+    },
+  });
+  assert.equal(p1Res.status, 201);
+  assert.equal(p1Res.body.data.category, "Architecture");
+  assert.deepEqual(p1Res.body.data.tags, ["pastel", "golden-hour", "concrete"]);
+  assert.equal(p1Res.body.data.credit, "Mina Park · Fujifilm X-T5");
+  assert.equal(p1Res.body.data.source_url, "https://unsplash.com/photos/blush-1");
+  assert.equal(p1Res.body.data.portfolio_url, "https://minapark.studio");
+
+  const p2Res = await api("/api/posts", {
+    method: "POST",
+    token: admin.token,
+    body: {
+      user_id: admin._id,
+      title: "Morning Sakura",
+      description: "Quiet petals",
+      category: "Nature",
+      tags: ["pastel", "sakura"],
+      credit: "Leica Q3",
+      approve: "approved",
+      image: "https://example.com/nature.png",
+    },
+  });
+  assert.equal(p2Res.status, 201);
+
+  // Pending post must NOT be counted in /api/posts/meta
+  await api("/api/posts", {
+    method: "POST",
+    token: creator.token,
+    body: {
+      title: "Pending Editorial",
+      description: "Waiting review",
+      category: "Editorial",
+      tags: ["unlisted-tag"],
+      image: "https://example.com/pending.png",
+    },
+  });
+
+  // Legacy post without new fields must return safe defaults in DTO
+  const legacyId = new mongoose.Types.ObjectId().toString();
+  store.posts.set(legacyId, {
+    _id: legacyId,
+    user_id: creator._id,
+    title: "Legacy Post",
+    description: "Created before taxonomy feature",
+    status: "active",
+    approve: "approved",
+    image: "https://example.com/legacy.png",
+    isDeleted: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const legacyGet = await api(`/api/posts/${legacyId}`);
+  assert.equal(legacyGet.status, 200);
+  assert.equal(legacyGet.body.data.category, "Other");
+  assert.deepEqual(legacyGet.body.data.tags, []);
+  assert.equal(legacyGet.body.data.source_url, "");
+  assert.equal(legacyGet.body.data.portfolio_url, "");
+  assert.equal(legacyGet.body.data.credit, "");
+
+  // 3. Query filtering: ?category=, ?tag=, and ?q= matching tags/credit/category
+  const byCategory = await api("/api/posts?category=Architecture");
+  assert.equal(byCategory.status, 200);
+  assert.equal(byCategory.body.data.length, 1);
+  assert.equal(byCategory.body.data[0]._id, p1Res.body.data._id);
+
+  const byTag = await api("/api/posts?tag=pastel");
+  assert.equal(byTag.status, 200);
+  assert.equal(byTag.body.data.length, 2);
+
+  const byCreditQuery = await api("/api/posts?q=Fujifilm");
+  assert.equal(byCreditQuery.status, 200);
+  assert.equal(byCreditQuery.body.data.length, 1);
+  assert.equal(byCreditQuery.body.data[0]._id, p1Res.body.data._id);
+
+  const byTagQuery = await api("/api/posts?q=sakura");
+  assert.equal(byTagQuery.status, 200);
+  assert.equal(byTagQuery.body.data.length, 1);
+  assert.equal(byTagQuery.body.data[0]._id, p2Res.body.data._id);
+
+  const byUserAndTag = await api(`/api/posts/user/${creator._id}?tag=concrete`);
+  assert.equal(byUserAndTag.status, 200);
+  assert.equal(byUserAndTag.body.data.length, 1);
+
+  // 4. GET /api/posts/meta returns category & tag counts for approved+active posts only
+  const metaRes = await api("/api/posts/meta");
+  assert.equal(metaRes.status, 200);
+  const archCount = metaRes.body.data.categories.find((c) => c.name === "Architecture")?.count;
+  const natureCount = metaRes.body.data.categories.find((c) => c.name === "Nature")?.count;
+  const editorialCount = metaRes.body.data.categories.find((c) => c.name === "Editorial")?.count;
+  const otherCount = metaRes.body.data.categories.find((c) => c.name === "Other")?.count;
+  assert.equal(archCount, 1);
+  assert.equal(natureCount, 1);
+  assert.equal(editorialCount, 0); // pending post excluded
+  assert.equal(otherCount, 1); // legacy post counted as Other
+  assert.equal(metaRes.body.data.popularTags[0].tag, "pastel");
+  assert.equal(metaRes.body.data.popularTags[0].count, 2);
+  assert.equal(
+    metaRes.body.data.popularTags.some((t) => t.tag === "unlisted-tag"),
+    false
+  );
+
+  // 5. Non-admin editing tags/source_url on an approved post resets approve to "pending"
+  const editMetaRes = await api(`/api/posts/${p1Res.body.data._id}`, {
+    method: "PUT",
+    token: creator.token,
+    body: {
+      tags: ["pastel", "edited-tag"],
+      portfolio_url: "https://new-portfolio.example.com",
+    },
+  });
+  assert.equal(editMetaRes.status, 200);
+  assert.equal(editMetaRes.body.data.approve, "pending");
+  assert.deepEqual(editMetaRes.body.data.tags, ["pastel", "edited-tag"]);
+  assert.equal(editMetaRes.body.data.portfolio_url, "https://new-portfolio.example.com");
+});
+
+test("Dynamic Categories: admin CRUD, RBAC, post validation, rename cascade, hide, and safe delete reassignment", async () => {
+  const admin = await signupAndPromoteAdmin("cat-admin@example.com");
+  const userRes = await api("/api/auth/signup", {
+    method: "POST",
+    body: { name: "Creator", email: "cat-user@example.com", password: "password123" },
+  });
+  const creator = userRes.body.data;
+
+  // 1. Public GET /api/categories auto-initializes default categories
+  const initialList = await api("/api/categories");
+  assert.equal(initialList.status, 200);
+  assert.ok(initialList.body.data.length >= 8);
+  const otherCategory = initialList.body.data.find((c) => c.slug === "other");
+  assert.ok(otherCategory && otherCategory.isDefault === true);
+
+  // 2. Non-admin cannot create/update/delete categories
+  const nonAdminCreate = await api("/api/categories", {
+    method: "POST",
+    token: creator.token,
+    body: { name: "Street Art" },
+  });
+  assert.equal(nonAdminCreate.status, 403);
+
+  // 3. Reserved name 'All' rejected with 422
+  const reservedAll = await api("/api/categories", {
+    method: "POST",
+    token: admin.token,
+    body: { name: "All" },
+  });
+  assert.equal(reservedAll.status, 422);
+
+  // 4. Admin creates new dynamic category "Street Art" -> 201 + socket event
+  const createdCatRes = await api("/api/categories", {
+    method: "POST",
+    token: admin.token,
+    body: {
+      name: "Street Art",
+      description: "Murals and urban photography",
+      order: 10,
+      isActive: true,
+    },
+  });
+  assert.equal(createdCatRes.status, 201);
+  assert.equal(createdCatRes.body.data.name, "Street Art");
+  assert.equal(createdCatRes.body.data.slug, "street-art");
+  assert.ok(emittedEvents.some((e) => e.event === "categoryCreated"));
+
+  // Duplicate slug rejected with 409
+  const duplicateCat = await api("/api/categories", {
+    method: "POST",
+    token: admin.token,
+    body: { name: "  street  art " },
+  });
+  assert.equal(duplicateCat.status, 409);
+
+  // 5. Post can use the newly created dynamic category
+  const postInNewCat = await api("/api/posts", {
+    method: "POST",
+    token: admin.token,
+    body: {
+      user_id: creator._id,
+      title: "Neon Mural",
+      description: "Downtown alley wall",
+      category: "street art",
+      approve: "approved",
+      image: "https://example.com/mural.png",
+    },
+  });
+  assert.equal(postInNewCat.status, 201);
+  assert.equal(postInNewCat.body.data.category, "Street Art");
+
+  // 6. Renaming category cascades to existing posts
+  const catId = createdCatRes.body.data._id;
+  const renameRes = await api(`/api/categories/${catId}`, {
+    method: "PUT",
+    token: admin.token,
+    body: { name: "Urban Art" },
+  });
+  assert.equal(renameRes.status, 200);
+  assert.equal(renameRes.body.data.name, "Urban Art");
+  assert.equal(renameRes.body.data.slug, "urban-art");
+  assert.equal(renameRes.body.data.postCount, 1);
+
+  const postAfterRename = await api(`/api/posts/${postInNewCat.body.data._id}`);
+  assert.equal(postAfterRename.body.data.category, "Urban Art");
+
+  // 7. Hiding a category removes it from public GET /api/categories, but Admin sees it with includeInactive=true
+  const hideRes = await api(`/api/categories/${catId}`, {
+    method: "PUT",
+    token: admin.token,
+    body: { isActive: false },
+  });
+  assert.equal(hideRes.status, 200);
+  assert.equal(hideRes.body.data.isActive, false);
+
+  const publicAfterHide = await api("/api/categories");
+  assert.equal(
+    publicAfterHide.body.data.some((c) => c._id === catId),
+    false
+  );
+
+  const adminWithInactive = await api(
+    "/api/categories?includeInactive=true&withCounts=true",
+    { token: admin.token }
+  );
+  const hiddenEntry = adminWithInactive.body.data.find((c) => c._id === catId);
+  assert.ok(hiddenEntry);
+  assert.equal(hiddenEntry.isActive, false);
+  assert.equal(hiddenEntry.postCount, 1);
+
+  // 8. Protected default "Other" cannot be renamed, disabled, or deleted
+  assert.equal(
+    (
+      await api(`/api/categories/${otherCategory._id}`, {
+        method: "PUT",
+        token: admin.token,
+        body: { name: "Misc" },
+      })
+    ).status,
+    400
+  );
+  assert.equal(
+    (
+      await api(`/api/categories/${otherCategory._id}`, {
+        method: "PUT",
+        token: admin.token,
+        body: { isActive: false },
+      })
+    ).status,
+    400
+  );
+  assert.equal(
+    (
+      await api(`/api/categories/${otherCategory._id}`, {
+        method: "DELETE",
+        token: admin.token,
+      })
+    ).status,
+    400
+  );
+
+  // 9. Deleting "Urban Art" safely reassigns its post to "Other"
+  const deleteCatRes = await api(`/api/categories/${catId}`, {
+    method: "DELETE",
+    token: admin.token,
+  });
+  assert.equal(deleteCatRes.status, 200);
+  assert.equal(deleteCatRes.body.data.reassignedPosts, 1);
+  assert.ok(emittedEvents.some((e) => e.event === "categoryDeleted"));
+
+  const postAfterDelete = await api(`/api/posts/${postInNewCat.body.data._id}`);
+  assert.equal(postAfterDelete.body.data.category, "Other");
 });

@@ -15,6 +15,11 @@ server/
 │   ├── context.js          # AsyncLocalStorage request context (traceId, actorId, ipAddress)
 │   ├── errors.js           # Operational AppError hierarchy
 │   └── socket.js           # Socket.IO initialization, getter, and clean shutdown
+├── docs/
+│   ├── openapi.js          # OpenAPI 3.0.3 specification builder
+│   └── swagger.js          # Swagger UI (/api-docs) & OpenAPI JSON (/api-docs-json) middleware
+├── views/
+│   └── index.html          # Branded HTML API Gateway landing page served at GET /
 ├── middlewares/
 │   ├── error.middleware.js     # Global error handler & JSON 404 handler
 │   ├── rate-limit.middleware.js# Configurable API, auth, and contact rate limiters
@@ -66,6 +71,7 @@ server/
 
 ## Endpoints
 
+- **Gateway & Docs**: `GET /` (HTML Gateway landing page), `GET /api-docs` (Swagger UI), `GET /api-docs-json` (OpenAPI 3.0.3 JSON)
 - **Health**: `GET /health`, `GET /health/liveness`, `GET /health/readiness`
 - **Auth**: `POST /api/auth/signup`, `POST /api/auth/signin`, `POST /api/auth/signout`
 - **Users**: `GET /api/users`, `GET /api/users/:id`, `PUT /api/users/:id` (self/admin), `DELETE /api/users/:id` (admin)

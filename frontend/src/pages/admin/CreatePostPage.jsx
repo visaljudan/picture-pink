@@ -5,6 +5,7 @@ import { useImageUpload } from "../../hooks/useImageUpload";
 import { useNavigate } from "react-router-dom";
 import AdminLayout from "../../layouts/AdminLayout";
 import { BiCloudUpload } from "react-icons/bi";
+import PostMetadataFields from "../../components/PostMetadataFields";
 
 const fieldClass =
   "w-full rounded-xl px-3.5 py-2.5 text-sm bg-zinc-50 dark:bg-[#0B0B0F] border border-zinc-200/80 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:bg-white dark:focus:bg-[#14141A] focus:outline-none focus:ring-2 focus:ring-pink-500/25 focus:border-pink-400 transition";
@@ -23,6 +24,11 @@ const CreatePostPage = () => {
     user_id: user?._id || "",
     title: "",
     description: "",
+    category: "Other",
+    tags: [],
+    credit: "",
+    source_url: "",
+    portfolio_url: "",
     approve: "approved",
     image: "",
   });
@@ -59,7 +65,7 @@ const CreatePostPage = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (uploading) return;
+    if (loading || uploading) return;
     if (!formData.image) {
       setError("Please upload an image before submitting.");
       return;
@@ -206,6 +212,20 @@ const CreatePostPage = () => {
                 className={fieldClass}
               />
             </div>
+
+            <PostMetadataFields
+              idPrefix="admin-create-post"
+              category={formData.category}
+              tags={formData.tags}
+              credit={formData.credit}
+              sourceUrl={formData.source_url}
+              portfolioUrl={formData.portfolio_url}
+              onFieldChange={handleChange}
+              onTagsChange={(nextTags) => {
+                setError("");
+                setFormData((prev) => ({ ...prev, tags: nextTags }));
+              }}
+            />
 
             {error && (
               <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>

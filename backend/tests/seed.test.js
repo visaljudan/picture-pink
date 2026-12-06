@@ -6,19 +6,28 @@ import bcryptjs from "bcryptjs";
 process.env.NODE_ENV = "test";
 
 import User from "../server/models/user.model.js";
+import Category from "../server/models/category.model.js";
 import Post from "../server/models/post.model.js";
 import Save from "../server/models/save.model.js";
 import Contact from "../server/models/contact.model.js";
 import { seedDatabase } from "../server/seeds/seed.service.js";
 import {
   getSeedUsers,
+  SEED_CATEGORIES,
   SEED_CONTACTS,
   SEED_POSTS,
   SEED_SAVES,
 } from "../server/seeds/seed.data.js";
-import { isValidEmail, isValidHttpUrl } from "../server/utils/validation.js";
+import {
+  POST_CATEGORIES,
+  isValidEmail,
+  isValidExternalUrl,
+  isValidHttpUrl,
+  isValidTag,
+} from "../server/utils/validation.js";
 
 const db = {
+  categories: [],
   users: [],
   posts: [],
   saves: [],
@@ -31,10 +40,15 @@ const matches = (doc, filter = {}) =>
 const originals = {};
 
 beforeEach(() => {
+  db.categories = [];
   db.users = [];
   db.posts = [];
   db.saves = [];
   db.contacts = [];
+
+  originals.categoryFindOne = Category.findOne;
+  originals.categoryCreate = Category.create;
+  originals.categoryDeleteMany = Category.deleteMany;
 
   originals.userFindOne = User.findOne;
   originals.userCreate = User.create;
@@ -51,6 +65,17 @@ beforeEach(() => {
   originals.contactFindOne = Contact.findOne;
   originals.contactCreate = Contact.create;
   originals.contactDeleteMany = Contact.deleteMany;
+
+  Category.findOne = async (filter) => db.categories.find((c) => matches(c, filter)) || null;
+  Category.create = async (doc) => {
+    const record = { _id: new mongoose.Types.ObjectId().toString(), ...doc };
+    db.categories.push(record);
+    return record;
+  };
+  Category.deleteMany = async () => {
+    db.categories = [];
+    return { deletedCount: 0 };
+  };
 
   User.findOne = async (filter) => db.users.find((u) => matches(u, filter)) || null;
   User.create = async (doc) => {
@@ -98,6 +123,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Category.findOne = originals.categoryFindOne;
+  Category.create = originals.categoryCreate;
+  Category.deleteMany = originals.categoryDeleteMany;
+
   User.findOne = originals.userFindOne;
   User.create = originals.userCreate;
   User.deleteMany = originals.userDeleteMany;
@@ -127,10 +156,27 @@ test("seed dataset contains valid emails, HTTP(S) image URLs, and balanced revie
 
   assert.ok(SEED_POSTS.some((p) => p.approve === "approved" && p.status === "active"));
   assert.ok(SEED_POSTS.some((p) => p.approve === "pending"));
-  assert.ok(SEED_POSTS.some((p) => p.approve === "unapproved"));
+  assert.ok(SEED_POSTS.some((p) => p.approve === "unapproved" && p.rejectionReason));
   assert.ok(SEED_POSTS.some((p) => p.status === "inactive"));
+  for (const cat of SEED_CATEGORIES) {
+    assert.ok(
+      SEED_POSTS.some((p) => p.category === cat.name),
+      `Expected at least one seeded post in category "${cat.name}"`
+    );
+  }
   for (const p of SEED_POSTS) {
     assert.equal(isValidHttpUrl(p.image), true);
+    assert.ok(POST_CATEGORIES.includes(p.category), `Invalid seed category: ${p.category}`);
+    assert.ok(Array.isArray(p.tags) && p.tags.length > 0 && p.tags.length <= 8);
+    for (const tag of p.tags) {
+      assert.equal(isValidTag(tag), true, `Invalid seed tag: ${tag}`);
+    }
+    if (p.source_url) {
+      assert.equal(isValidExternalUrl(p.source_url), true);
+    }
+    if (p.portfolio_url) {
+      assert.equal(isValidExternalUrl(p.portfolio_url), true);
+    }
   }
 
   for (const c of SEED_CONTACTS) {
@@ -141,9 +187,16 @@ test("seed dataset contains valid emails, HTTP(S) image URLs, and balanced revie
 test("seedDatabase seeds all collections idempotently and hashes user passwords", async () => {
   const firstRun = await seedDatabase({ bcryptRounds: 4 });
 
+  assert.equal(firstRun.categories.created, SEED_CATEGORIES.length);
+  assert.equal(firstRun.categories.skipped, 0);
   assert.equal(firstRun.users.created, getSeedUsers().length);
   assert.equal(firstRun.users.skipped, 0);
   assert.equal(firstRun.posts.created, SEED_POSTS.length);
+  assert.ok(db.posts.every((p) => POST_CATEGORIES.includes(p.category) && Array.isArray(p.tags)));
+  const seededUnapproved = db.posts.find((p) => p.approve === "unapproved");
+  assert.ok(seededUnapproved?.rejectionReason);
+  assert.ok(seededUnapproved?.reviewedBy);
+  assert.ok(seededUnapproved?.reviewedAt);
   assert.equal(firstRun.saves.created, SEED_SAVES.length);
   assert.equal(firstRun.contacts.created, SEED_CONTACTS.length);
 
@@ -155,6 +208,8 @@ test("seedDatabase seeds all collections idempotently and hashes user passwords"
 
   // Second run must be completely idempotent (0 created, all skipped)
   const secondRun = await seedDatabase({ bcryptRounds: 4 });
+  assert.equal(secondRun.categories.created, 0);
+  assert.equal(secondRun.categories.skipped, SEED_CATEGORIES.length);
   assert.equal(secondRun.users.created, 0);
   assert.equal(secondRun.users.skipped, getSeedUsers().length);
   assert.equal(secondRun.posts.created, 0);
@@ -166,6 +221,11 @@ test("seedDatabase seeds all collections idempotently and hashes user passwords"
 });
 
 test("seedDatabase supports selective seeding, reset, and blocks reset in production", async () => {
+  const categoriesOnly = await seedDatabase({ only: "categories" });
+  assert.equal(categoriesOnly.categories.created, SEED_CATEGORIES.length);
+  assert.equal(db.users.length, 0);
+  assert.equal(db.posts.length, 0);
+
   const usersOnly = await seedDatabase({ only: "users", bcryptRounds: 4 });
   assert.equal(usersOnly.users.created, getSeedUsers().length);
   assert.equal(db.posts.length, 0);

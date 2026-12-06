@@ -3,32 +3,31 @@ import { useSavesHook } from "../../hooks/useSave";
 import { useBodyScrollLock } from "../../hooks/useBodyScrollLock";
 import MainLayout from "../../layouts/MainLayout";
 import { useSelector } from "react-redux";
-import { BiSearch, BiShare } from "react-icons/bi";
+import { BiCamera, BiLinkExternal, BiSearch, BiShare } from "react-icons/bi";
 import { FaHeart, FaTimes } from "react-icons/fa";
 import { Link } from "react-router-dom";
 import moment from "moment";
 import axios, { getApiErrorMessage } from "../../api/axios";
 import { filterSaves } from "../../utils/filters";
+import { isSafeExternalUrl } from "../../utils/postTaxonomy";
 
 const FavouritePage = () => {
   const { currentUser } = useSelector((state) => state.user);
   const user = currentUser?.data;
   const { fetchSavesByUserID, userSaves, loading } = useSavesHook();
-  const [selectedSave, setSelectedSave] = useState(null);
+  const [selectedSaveId, setSelectedSaveId] = useState(null);
   const [searchText, setSearchText] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
   const [updating, setUpdating] = useState(false);
   const [feedback, setFeedback] = useState("");
 
-  useBodyScrollLock(Boolean(selectedSave));
-
   const handleImageClick = (save) => {
     setFeedback("");
-    setSelectedSave(save);
+    setSelectedSaveId(save._id);
   };
 
   const handleCloseModal = () => {
-    setSelectedSave(null);
+    setSelectedSaveId(null);
     setFeedback("");
   };
 
@@ -47,6 +46,13 @@ const FavouritePage = () => {
       }),
     [userSaves, searchText, selectedDate]
   );
+
+  const selectedSave = useMemo(
+    () => approvedSaves.find((save) => save._id === selectedSaveId) || null,
+    [approvedSaves, selectedSaveId]
+  );
+
+  useBodyScrollLock(Boolean(selectedSave));
 
   const handleToggleSave = async (postId, e) => {
     e?.stopPropagation?.();
@@ -71,18 +77,17 @@ const FavouritePage = () => {
 
   const handleShare = async () => {
     if (!selectedSave?.post_id) return;
+    const shareUrl = `${window.location.origin}/?post=${selectedSave.post_id._id}`;
     try {
       if (navigator.share) {
         await navigator.share({
           title: selectedSave.post_id.title,
           text: selectedSave.post_id.description,
-          url: window.location.href,
+          url: shareUrl,
         });
       } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(
-          selectedSave.post_id.image || window.location.href
-        );
-        setFeedback("Link copied to clipboard!");
+        await navigator.clipboard.writeText(shareUrl);
+        setFeedback("Permalink copied to clipboard!");
       }
     } catch {
       // Ignore cancelled share
@@ -114,7 +119,7 @@ const FavouritePage = () => {
               <input
                 type="text"
                 aria-label="Search favourites"
-                placeholder="Search saved photos..."
+                placeholder="Search saved photos, tags, or credits..."
                 className="w-full pl-10 pr-4 py-2 rounded-full text-sm bg-white dark:bg-[#14141A] border border-zinc-200/80 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-pink-500/25 focus:border-pink-400 transition"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
@@ -243,13 +248,73 @@ const FavouritePage = () => {
                   </button>
                 </div>
 
-                <div className="space-y-2 pt-2">
+                <div className="space-y-3 pt-2">
+                  <div>
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-pink-500/10 text-pink-600 dark:text-pink-400 border border-pink-500/20">
+                      {selectedSave.post_id.category || "Other"}
+                    </span>
+                  </div>
+
                   <h3 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
                     {selectedSave.post_id.title}
                   </h3>
                   <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed whitespace-pre-line">
                     {selectedSave.post_id.description}
                   </p>
+
+                  {Array.isArray(selectedSave.post_id.tags) &&
+                    selectedSave.post_id.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {selectedSave.post_id.tags.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => {
+                              setSearchText(tag);
+                              handleCloseModal();
+                            }}
+                            className="px-2.5 py-1 rounded-full text-xs font-medium bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 hover:bg-pink-500/15 hover:text-pink-600 dark:hover:text-pink-400 transition"
+                          >
+                            #{tag}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                  {selectedSave.post_id.credit && (
+                    <p className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 pt-1">
+                      <BiCamera className="text-pink-500 shrink-0 text-sm" />
+                      <span>{selectedSave.post_id.credit}</span>
+                    </p>
+                  )}
+
+                  {(isSafeExternalUrl(selectedSave.post_id.source_url) ||
+                    isSafeExternalUrl(selectedSave.post_id.portfolio_url)) && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {isSafeExternalUrl(selectedSave.post_id.source_url) && (
+                        <a
+                          href={selectedSave.post_id.source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-[#0B0B0F] text-zinc-700 dark:text-zinc-200 hover:border-pink-400 hover:text-pink-600 dark:hover:text-pink-400 transition"
+                        >
+                          <span>View Source</span>
+                          <BiLinkExternal className="text-xs" />
+                        </a>
+                      )}
+                      {isSafeExternalUrl(selectedSave.post_id.portfolio_url) && (
+                        <a
+                          href={selectedSave.post_id.portfolio_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-pink-200/80 dark:border-pink-500/30 bg-pink-500/10 text-pink-700 dark:text-pink-300 hover:bg-pink-500/20 transition"
+                        >
+                          <span>Creator Portfolio</span>
+                          <BiLinkExternal className="text-xs" />
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

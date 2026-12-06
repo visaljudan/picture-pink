@@ -19,12 +19,13 @@ export const sendError = (
   return res.status(statusCode).json(errorResponse);
 };
 
-export const sendSuccess = (res, statusCode, message, data = null) => {
+export const sendSuccess = (res, statusCode, message, data = null, meta = undefined) => {
   const successResponse = {
     success: true,
     statusCode,
     message,
     data,
+    ...(meta !== undefined ? { meta } : {}),
   };
   return res.status(statusCode).json(successResponse);
 };

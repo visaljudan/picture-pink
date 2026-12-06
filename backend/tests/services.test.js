@@ -7,6 +7,7 @@ process.env.JWT_SECRET = "service-unit-test-secret-key-2026";
 
 import {
   authService,
+  categoryService,
   contactService,
   postService,
   saveService,
@@ -222,4 +223,30 @@ test("contactService validates contact payload fields and deletion ID directly",
     UnprocessableEntityError
   );
   await assert.rejects(() => contactService.deleteContact("bad-id"), BadRequestError);
+});
+
+test("categoryService enforces admin-only access and ObjectId validation directly", async () => {
+  const regularUser = { _id: oid(), role: "User" };
+  const adminUser = { _id: oid(), role: "Admin" };
+
+  await assert.rejects(
+    () => categoryService.createCategory({ name: "Street" }, regularUser),
+    ForbiddenError
+  );
+  await assert.rejects(
+    () => categoryService.updateCategory(oid(), { name: "Street" }, regularUser),
+    ForbiddenError
+  );
+  await assert.rejects(
+    () => categoryService.deleteCategory(oid(), regularUser),
+    ForbiddenError
+  );
+  await assert.rejects(
+    () => categoryService.updateCategory("bad-id", { name: "Street" }, adminUser),
+    BadRequestError
+  );
+  await assert.rejects(
+    () => categoryService.deleteCategory("bad-id", adminUser),
+    BadRequestError
+  );
 });

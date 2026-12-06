@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios, { getApiErrorMessage } from "../api/axios";
 import socket from "../api/socket";
-import { removeById, updateById, upsertById } from "../utils/filters";
+import {
+  applyPostUpdateToSaves,
+  removeById,
+  removeSavesByPostId,
+  updateById,
+  upsertById,
+} from "../utils/filters";
 
 export const useSavesHook = () => {
   const [saves, setSaves] = useState([]);
@@ -59,16 +65,37 @@ export const useSavesHook = () => {
       setUserSaves((prev) => removeById(prev, deletedSaveId));
     };
 
+    const handlePostUpdated = (updatedPost) => {
+      setSaves((prev) => applyPostUpdateToSaves(prev, updatedPost));
+      setUserSaves((prev) => applyPostUpdateToSaves(prev, updatedPost));
+    };
+
+    const handlePostDeleted = (deletedPostId) => {
+      setSaves((prev) => removeSavesByPostId(prev, deletedPostId));
+      setUserSaves((prev) => removeSavesByPostId(prev, deletedPostId));
+    };
+
     socket.on("saveCreated", handleSaveCreated);
     socket.on("saveUpdated", handleSaveUpdated);
     socket.on("saveDeleted", handleSaveDeleted);
+    socket.on("postUpdated", handlePostUpdated);
+    socket.on("postDeleted", handlePostDeleted);
 
     return () => {
       socket.off("saveCreated", handleSaveCreated);
       socket.off("saveUpdated", handleSaveUpdated);
       socket.off("saveDeleted", handleSaveDeleted);
+      socket.off("postUpdated", handlePostUpdated);
+      socket.off("postDeleted", handlePostDeleted);
     };
   }, []);
 
-  return { saves, loading, error, fetchSavesByUserID, userSaves };
+  return {
+    saves,
+    loading,
+    error,
+    fetchSavesByUserID,
+    userSaves,
+    setUserSaves,
+  };
 };

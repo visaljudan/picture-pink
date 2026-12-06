@@ -10,15 +10,24 @@ import {
   validateConfig,
 } from "../server/config/env.js";
 import {
+  POST_CATEGORIES,
   escapeRegex,
+  isValidCategoryName,
   isValidEmail,
+  isValidExternalUrl,
   isValidHttpUrl,
+  isValidImageUrl,
   isValidObjectId,
+  isValidTag,
+  normalizeCategory,
   normalizeEmail,
+  normalizeTags,
+  slugifyCategory,
   validateLength,
 } from "../server/utils/validation.js";
 import {
   toAuthUser,
+  toCategoryResponse,
   toContactResponse,
   toPostResponse,
   toPublicUser,
@@ -135,10 +144,90 @@ test("validation helpers validate emails, URLs, ObjectIds, lengths, and escape r
   assert.equal(isValidHttpUrl("https://example.com/img.png"), true);
   assert.equal(isValidHttpUrl("javascript:alert(1)"), false);
   assert.equal(isValidHttpUrl("ftp://example.com/a.png"), false);
+  assert.equal(isValidHttpUrl("http://localhost:5000/a.png"), false);
+  assert.equal(isValidHttpUrl("http://127.0.0.1/a.png"), false);
+  assert.equal(isValidHttpUrl(`https://example.com/${"a".repeat(2050)}`), false);
+  assert.equal(
+    isValidImageUrl("http://example.com/a.png", { NODE_ENV: "production" }),
+    false
+  );
+  assert.equal(
+    isValidImageUrl("https://firebasestorage.googleapis.com/a.png", {
+      NODE_ENV: "production",
+      ALLOWED_IMAGE_HOSTS: "firebasestorage.googleapis.com",
+    }),
+    true
+  );
+  assert.equal(
+    isValidImageUrl("https://evil.example.com/a.png", {
+      NODE_ENV: "production",
+      ALLOWED_IMAGE_HOSTS: "firebasestorage.googleapis.com",
+    }),
+    false
+  );
 
   assert.equal(escapeRegex("a+b.*(c)?$^"), "a\\+b\\.\\*\\(c\\)\\?\\$\\^");
   assert.equal(validateLength("  hi  ", { min: 2, max: 5 }), true);
   assert.equal(validateLength("   ", { min: 1, max: 5 }), false);
+});
+
+test("post taxonomy & attribution validators normalize tags, validate categories, and reject unsafe URLs", () => {
+  assert.ok(POST_CATEGORIES.includes("Architecture"));
+  assert.ok(POST_CATEGORIES.includes("Editorial"));
+  assert.equal(normalizeCategory("architecture"), "Architecture");
+  assert.equal(normalizeCategory("  Minimal  "), "Minimal");
+  assert.equal(normalizeCategory("UnknownCategory"), "");
+
+  assert.equal(isValidTag("golden-hour"), true);
+  assert.equal(isValidTag("35mm"), true);
+  assert.equal(isValidTag("Invalid Upper"), false);
+  assert.equal(isValidTag("bad_tag!"), false);
+  assert.equal(isValidTag("a".repeat(31)), false);
+
+  // Deduplicates, strips leading #, lowercases, trims
+  const okTags = normalizeTags([" #Pastel ", "Golden-Hour", "pastel", "  ", "35MM"]);
+  assert.equal(okTags.valid, true);
+  assert.deepEqual(okTags.tags, ["pastel", "golden-hour", "35mm"]);
+
+  // Accepts comma-separated string
+  const csvTags = normalizeTags("editorial, minimal, editorial");
+  assert.equal(csvTags.valid, true);
+  assert.deepEqual(csvTags.tags, ["editorial", "minimal"]);
+
+  // Rejects > 8 tags
+  const tooMany = normalizeTags(["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"]);
+  assert.equal(tooMany.valid, false);
+  assert.match(tooMany.error, /at most 8/);
+
+  // Rejects invalid characters
+  const badChars = normalizeTags(["pastel", "not valid!"]);
+  assert.equal(badChars.valid, false);
+
+  // External link URL validation
+  assert.equal(isValidExternalUrl("https://minapark.studio/work"), true);
+  assert.equal(isValidExternalUrl("http://example.org/photo"), true);
+  assert.equal(isValidExternalUrl("javascript:alert(1)"), false);
+  assert.equal(isValidExternalUrl("data:text/html,<script>alert(1)</script>"), false);
+  assert.equal(isValidExternalUrl("http://127.0.0.1:8080/internal"), false);
+  assert.equal(isValidExternalUrl("http://localhost/admin"), false);
+  assert.equal(isValidExternalUrl(`https://example.com/${"x".repeat(2040)}`), false);
+
+  // Dynamic category name & slug helpers
+  assert.equal(slugifyCategory("Street & Night Art!"), "street-night-art");
+  assert.equal(isValidCategoryName("Street Photography"), true);
+  assert.equal(isValidCategoryName("Film & 35mm"), true);
+  assert.equal(isValidCategoryName("All"), false);
+  assert.equal(isValidCategoryName("all"), false);
+  assert.equal(isValidCategoryName("Bad<Script>"), false);
+  assert.equal(isValidCategoryName("A".repeat(51)), false);
+
+  const catDto = toCategoryResponse(
+    { _id: "cat1", name: "Street Art", slug: "street-art", order: 2, isActive: true, __v: 0 },
+    { postCount: 5 }
+  );
+  assert.equal("__v" in catDto, false);
+  assert.equal(catDto.name, "Street Art");
+  assert.equal(catDto.postCount, 5);
 });
 
 test("DTO mappers strip sensitive fields from users, posts, saves, and contacts", () => {
@@ -178,6 +267,32 @@ test("DTO mappers strip sensitive fields from users, posts, saves, and contacts"
   assert.equal("password" in postDto.user_id, false);
   assert.equal("token" in postDto.user_id, false);
   assert.equal("__v" in postDto, false);
+  // Backward-compatible defaults for legacy posts without new fields
+  assert.equal(postDto.category, "Other");
+  assert.deepEqual(postDto.tags, []);
+  assert.equal(postDto.source_url, "");
+  assert.equal(postDto.portfolio_url, "");
+  assert.equal(postDto.credit, "");
+
+  const richPostDto = toPostResponse({
+    _id: "p2",
+    user_id: userDoc,
+    title: "Pastel Curves",
+    description: "Warm light",
+    category: "Architecture",
+    tags: ["pastel", "minimal"],
+    source_url: "https://unsplash.com/photos/123",
+    portfolio_url: "https://alice.studio",
+    credit: "Alice · Leica Q3",
+    status: "active",
+    approve: "approved",
+    image: "https://example.com/p2.png",
+  });
+  assert.equal(richPostDto.category, "Architecture");
+  assert.deepEqual(richPostDto.tags, ["pastel", "minimal"]);
+  assert.equal(richPostDto.source_url, "https://unsplash.com/photos/123");
+  assert.equal(richPostDto.portfolio_url, "https://alice.studio");
+  assert.equal(richPostDto.credit, "Alice · Leica Q3");
 
   const saveDto = toSaveResponse({
     _id: "s1",

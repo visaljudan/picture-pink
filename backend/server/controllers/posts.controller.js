@@ -2,23 +2,39 @@ import { postService } from "../services/post.service.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/response.js";
 
-export const getAllPosts = asyncHandler(async (_req, res) => {
-  const posts = await postService.getAllPosts();
+export const getAllPosts = asyncHandler(async (req, res) => {
+  const { posts, meta } = await postService.getAllPosts(req.user, req.query);
   return sendSuccess(
     res,
     200,
     posts.length > 0 ? "Posts found" : "No records found!",
-    posts
+    posts,
+    meta
   );
 });
 
+export const getPostsMeta = asyncHandler(async (_req, res) => {
+  const meta = await postService.getPostsMeta();
+  return sendSuccess(res, 200, "Post metadata found", meta);
+});
+
+export const getPostById = asyncHandler(async (req, res) => {
+  const post = await postService.getPostById(req.params.id, req.user);
+  return sendSuccess(res, 200, "Post found", post);
+});
+
 export const getAllPostsByUserID = asyncHandler(async (req, res) => {
-  const posts = await postService.getPostsByUserId(req.params.user_id, req.user);
+  const { posts, meta } = await postService.getPostsByUserId(
+    req.params.user_id,
+    req.user,
+    req.query
+  );
   return sendSuccess(
     res,
     200,
     posts.length > 0 ? "Posts found" : "No records found!",
-    posts
+    posts,
+    meta
   );
 });
 
@@ -35,4 +51,9 @@ export const updatePost = asyncHandler(async (req, res) => {
 export const deletePost = asyncHandler(async (req, res) => {
   await postService.deletePost(req.params.id, req.user);
   return sendSuccess(res, 200, "Post deleted successfully");
+});
+
+export const restorePost = asyncHandler(async (req, res) => {
+  const post = await postService.restorePost(req.params.id, req.user);
+  return sendSuccess(res, 200, "Post restored successfully", post);
 });

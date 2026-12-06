@@ -34,6 +34,15 @@ export const parseCorsOrigins = (rawOrigin) => {
   return origins.length > 0 ? origins : "*";
 };
 
+export const parseAllowedHosts = (rawHosts) => {
+  const value = (rawHosts || "").trim();
+  if (!value) return [];
+  return value
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+};
+
 export const parseTrustProxy = (rawValue) => {
   if (rawValue === undefined || rawValue === null || rawValue === "") return 1;
   const str = String(rawValue).trim();
@@ -138,6 +147,7 @@ export const validateConfig = (env = process.env) => {
       jwtSecret,
       jwtExpiresIn,
       corsOrigins,
+      allowedImageHosts: parseAllowedHosts(env.ALLOWED_IMAGE_HOSTS),
       trustProxy: parseTrustProxy(env.TRUST_PROXY),
       bodyLimit: (env.BODY_LIMIT || "1mb").trim(),
       rateLimitWindowMs,

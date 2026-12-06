@@ -126,3 +126,90 @@ test("socket emitters sanitize payloads and emit string IDs for deletions", () =
     setIOForTesting(null);
   }
 });
+
+test("emitPostEvent scopes pending and unapproved posts to admin and owner rooms only", () => {
+  const deliveries = [];
+  setIOForTesting({
+    to(room) {
+      const exceptRooms = [];
+      const chain = {
+        except(excluded) {
+          exceptRooms.push(excluded);
+          return chain;
+        },
+        emit(event, data) {
+          deliveries.push({ room, exceptRooms: [...exceptRooms], event, data });
+        },
+      };
+      return chain;
+    },
+  });
+
+  try {
+    const author = {
+      _id: "owner-1",
+      name: "Alice",
+      email: "alice@example.com",
+      role: "User",
+      profile_image: "https://example.com/a.png",
+      password: "secret",
+      token: "jwt",
+    };
+
+    // 1. Pending post must NOT go to public room
+    emitPostEvent("postCreated", {
+      _id: "p1",
+      user_id: author,
+      title: "Draft",
+      description: "Private draft",
+      status: "active",
+      approve: "pending",
+      image: "https://example.com/1.png",
+    });
+
+    assert.equal(deliveries.some((d) => d.room === "public"), false);
+    assert.ok(deliveries.some((d) => d.room === "admin" && d.event === "postCreated"));
+    assert.ok(deliveries.some((d) => d.room === "user:owner-1" && d.event === "postCreated"));
+
+    // 2. Approved+active post goes to public room WITHOUT creator email
+    deliveries.length = 0;
+    emitPostEvent("postUpdated", {
+      _id: "p1",
+      user_id: author,
+      title: "Approved",
+      description: "Live",
+      status: "active",
+      approve: "approved",
+      image: "https://example.com/1.png",
+    });
+
+    const pub = deliveries.find((d) => d.room === "public");
+    assert.ok(pub);
+    assert.equal("email" in pub.data.user_id, false);
+    assert.equal("password" in pub.data.user_id, false);
+
+    // 3. Transition from public -> unapproved sends postDeleted to public room
+    deliveries.length = 0;
+    emitPostEvent(
+      "postUpdated",
+      {
+        _id: "p1",
+        user_id: author,
+        title: "Approved",
+        description: "Now rejected",
+        status: "active",
+        approve: "unapproved",
+        image: "https://example.com/1.png",
+      },
+      { wasPublic: true }
+    );
+
+    assert.ok(
+      deliveries.some(
+        (d) => d.room === "public" && d.event === "postDeleted" && d.data === "p1"
+      )
+    );
+  } finally {
+    setIOForTesting(null);
+  }
+});

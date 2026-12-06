@@ -36,7 +36,9 @@ export class SaveService {
       })
       .sort({ createdAt: -1 });
 
-    return saves.filter((save) => save.post_id !== null).map(toSaveResponse);
+    return saves
+      .filter((save) => save.post_id !== null && !save.post_id.isDeleted)
+      .map(toSaveResponse);
   }
 
   async toggleSave({ user_id, post_id } = {}, actor) {
@@ -70,7 +72,7 @@ export class SaveService {
       throw new NotFoundError("User not found!");
     }
 
-    if (!post) {
+    if (!post || post.isDeleted) {
       throw new NotFoundError("Post not found!");
     }
 

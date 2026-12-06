@@ -1,15 +1,24 @@
 import { Link } from "react-router-dom";
 import AdminLayout from "../../layouts/AdminLayout";
-import { BiUser, BiBook, BiMailSend, BiTime, BiCheckCircle, BiXCircle } from "react-icons/bi";
+import {
+  BiUser,
+  BiBook,
+  BiCategory,
+  BiMailSend,
+  BiTime,
+  BiCheckCircle,
+  BiXCircle,
+} from "react-icons/bi";
 import { useUsersHook } from "../../hooks/useUsers";
-import { usePostsHook } from "../../hooks/usePosts";
+import { useSharedPosts } from "../../context/posts";
 import { useContactsHook } from "../../hooks/useContact";
+import { useCategoriesHook } from "../../hooks/useCategories";
 
 const DashboardPage = () => {
   const { users } = useUsersHook();
   const totalUsers = users.filter((user) => user?.role !== "Admin").length;
 
-  const { posts } = usePostsHook();
+  const { posts = [] } = useSharedPosts() || {};
   const totalApproved = posts.filter(
     (post) => post?.approve === "approved"
   ).length;
@@ -21,6 +30,7 @@ const DashboardPage = () => {
   ).length;
 
   const { contacts } = useContactsHook();
+  const { categories } = useCategoriesHook({ includeInactive: true });
 
   const stats = [
     {
@@ -36,6 +46,13 @@ const DashboardPage = () => {
       to: "/admin/posts",
       Icon: BiBook,
       tint: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
+    },
+    {
+      label: "Categories",
+      value: categories.length,
+      to: "/admin/categories",
+      Icon: BiCategory,
+      tint: "bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-400",
     },
     {
       label: "Inbox Contacts",

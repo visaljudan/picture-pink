@@ -7,6 +7,7 @@ import AboutPage from "./pages/AboutPage";
 import ContactPage from "./pages/ContactPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import { PrivateRoute, PrivateAdminRoute } from "./components/PrivateRoute";
+import { AdminPostsProvider } from "./context/PostsContext";
 
 const AccountPage = lazy(() => import("./pages/users/AccountPage"));
 const FavouritePage = lazy(() => import("./pages/users/FavouritePage"));
@@ -23,6 +24,7 @@ const UnapprovedPostsPage = lazy(() =>
   import("./pages/admin/UnapprovedPostsPage")
 );
 const ContactsPage = lazy(() => import("./pages/admin/ContactsPage"));
+const CategoriesPage = lazy(() => import("./pages/admin/CategoriesPage"));
 
 const PageLoader = () => (
   <div className="min-h-screen flex items-center justify-center bg-[#FAFAFB] dark:bg-[#0B0B0F]">
@@ -52,17 +54,20 @@ const App = () => {
             <Route path="/create-post" element={<CreatePage />} />
           </Route>
           <Route element={<PrivateAdminRoute />}>
-            <Route path="/admin" element={<DashboardPage />} />
-            <Route path="/admin/dashboard" element={<DashboardPage />} />
-            <Route path="/admin/users" element={<UsersPage />} />
-            <Route path="/admin/posts" element={<PostsPage />} />
-            <Route path="/admin/request-posts" element={<RequestPostsPage />} />
-            <Route
-              path="/admin/unapproved-posts"
-              element={<UnapprovedPostsPage />}
-            />
-            <Route path="/admin/create-post" element={<CreatePostPage />} />
-            <Route path="/admin/contacts" element={<ContactsPage />} />
+            <Route element={<AdminPostsProvider />}>
+              <Route path="/admin" element={<DashboardPage />} />
+              <Route path="/admin/dashboard" element={<DashboardPage />} />
+              <Route path="/admin/users" element={<UsersPage />} />
+              <Route path="/admin/posts" element={<PostsPage />} />
+              <Route path="/admin/request-posts" element={<RequestPostsPage />} />
+              <Route
+                path="/admin/unapproved-posts"
+                element={<UnapprovedPostsPage />}
+              />
+              <Route path="/admin/create-post" element={<CreatePostPage />} />
+              <Route path="/admin/categories" element={<CategoriesPage />} />
+              <Route path="/admin/contacts" element={<ContactsPage />} />
+            </Route>
           </Route>
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

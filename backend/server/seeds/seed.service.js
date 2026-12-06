@@ -1,17 +1,44 @@
 import bcryptjs from "bcryptjs";
 import User from "../models/user.model.js";
+import Category from "../models/category.model.js";
 import Post from "../models/post.model.js";
 import Save from "../models/save.model.js";
 import Contact from "../models/contact.model.js";
 import { normalizeEmail } from "../utils/validation.js";
 import {
   getSeedUsers,
+  SEED_CATEGORIES,
   SEED_CONTACTS,
   SEED_POSTS,
   SEED_SAVES,
 } from "./seed.data.js";
 
 const DEFAULT_BCRYPT_ROUNDS = 10;
+
+export const seedCategories = async ({ categories = SEED_CATEGORIES } = {}) => {
+  let created = 0;
+  let skipped = 0;
+
+  for (const item of categories) {
+    const existing = await Category.findOne({ slug: item.slug });
+    if (existing) {
+      skipped += 1;
+      continue;
+    }
+
+    await Category.create({
+      name: item.name,
+      slug: item.slug,
+      description: item.description || "",
+      order: item.order ?? 0,
+      isActive: item.isActive !== false,
+      isDefault: Boolean(item.isDefault),
+    });
+    created += 1;
+  }
+
+  return { created, skipped };
+};
 
 export const seedUsers = async ({
   users = getSeedUsers(),
@@ -55,6 +82,9 @@ export const seedPosts = async ({
   let skipped = 0;
   const postByTitle = new Map();
 
+  const adminReviewer =
+    Array.from(userByEmail.values()).find((u) => u?.role === "Admin") || null;
+
   for (const item of posts) {
     const authorEmail = normalizeEmail(item.authorEmail);
     let author = userByEmail.get(authorEmail);
@@ -79,12 +109,23 @@ export const seedPosts = async ({
       continue;
     }
 
+    const isReviewed = item.approve === "approved" || item.approve === "unapproved";
+
     const createdPost = await Post.create({
       user_id: author._id,
       title: item.title,
       description: item.description,
+      category: item.category || "Other",
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      source_url: item.source_url || "",
+      portfolio_url: item.portfolio_url || "",
+      credit: item.credit || "",
       status: item.status,
       approve: item.approve,
+      reviewedBy: isReviewed && adminReviewer ? adminReviewer._id : null,
+      reviewedAt: isReviewed ? new Date() : null,
+      rejectionReason:
+        item.approve === "unapproved" ? item.rejectionReason || "" : "",
       image: item.image,
     });
 
@@ -188,17 +229,24 @@ export const seedDatabase = async ({
     await Promise.all([
       Save.deleteMany({}),
       Post.deleteMany({}),
+      Category.deleteMany({}),
       Contact.deleteMany({}),
       User.deleteMany({}),
     ]);
   }
 
   const summary = {
+    categories: { created: 0, skipped: 0 },
     users: { created: 0, skipped: 0 },
     posts: { created: 0, skipped: 0 },
     saves: { created: 0, skipped: 0 },
     contacts: { created: 0, skipped: 0 },
   };
+
+  if (only === "categories") {
+    summary.categories = await seedCategories();
+    return summary;
+  }
 
   if (only === "users") {
     const { created, skipped } = await seedUsers({
@@ -213,6 +261,8 @@ export const seedDatabase = async ({
     summary.contacts = await seedContacts();
     return summary;
   }
+
+  summary.categories = await seedCategories();
 
   const userResult = await seedUsers({
     users: getSeedUsers(env),

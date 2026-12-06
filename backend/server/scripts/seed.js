@@ -12,14 +12,29 @@ if (!mongoUri) {
 }
 
 const args = process.argv.slice(2);
+
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("Picture Pink Database Seeder");
+  console.log("Usage: node server/scripts/seed.js [options]");
+  console.log("Options:");
+  console.log("  --reset, -r     Clear collections before seeding (blocked in production)");
+  console.log("  --categories    Seed dynamic categories only");
+  console.log("  --users         Seed users only");
+  console.log("  --posts         Seed categories, users, and posts");
+  console.log("  --contacts      Seed contacts only");
+  process.exit(0);
+}
+
 const reset = args.includes("--reset") || args.includes("-r");
-const only = args.includes("--users")
-  ? "users"
-  : args.includes("--posts")
-    ? "posts"
-    : args.includes("--contacts")
-      ? "contacts"
-      : null;
+const only = args.includes("--categories")
+  ? "categories"
+  : args.includes("--users")
+    ? "users"
+    : args.includes("--posts")
+      ? "posts"
+      : args.includes("--contacts")
+        ? "contacts"
+        : null;
 
 const run = async () => {
   try {
@@ -37,16 +52,19 @@ const run = async () => {
 
     console.log("Seeding completed:");
     console.log(
-      `  Users:    ${summary.users.created} created, ${summary.users.skipped} skipped`
+      `  Categories: ${summary.categories.created} created, ${summary.categories.skipped} skipped`
     );
     console.log(
-      `  Posts:    ${summary.posts.created} created, ${summary.posts.skipped} skipped`
+      `  Users:      ${summary.users.created} created, ${summary.users.skipped} skipped`
     );
     console.log(
-      `  Saves:    ${summary.saves.created} created, ${summary.saves.skipped} skipped`
+      `  Posts:      ${summary.posts.created} created, ${summary.posts.skipped} skipped`
     );
     console.log(
-      `  Contacts: ${summary.contacts.created} created, ${summary.contacts.skipped} skipped`
+      `  Saves:      ${summary.saves.created} created, ${summary.saves.skipped} skipped`
+    );
+    console.log(
+      `  Contacts:   ${summary.contacts.created} created, ${summary.contacts.skipped} skipped`
     );
     console.log("Demo accounts:");
     console.log(

@@ -1,8 +1,9 @@
 import { Link } from "react-router-dom";
-import { BiCamera, BiCheckShield, BiEnvelope, BiImages } from "react-icons/bi";
+import { BiCamera, BiCheckShield, BiCodeAlt, BiEnvelope, BiImages, BiLinkExternal } from "react-icons/bi";
 import { useUsersHook } from "../hooks/useUsers";
 import { LogoMark } from "../components/Logo";
 import MainLayout from "../layouts/MainLayout";
+import { developerCredit } from "../config/site";
 
 const AboutPage = () => {
   const { users, loading } = useUsersHook();
@@ -144,6 +145,33 @@ const AboutPage = () => {
               </Link>
             </div>
           )}
+        </div>
+
+        {/* Developer Credit */}
+        <div className="rounded-3xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#14141A] p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-4 text-center sm:text-left">
+            <div className="h-11 w-11 rounded-2xl bg-pink-500/10 text-pink-600 dark:text-pink-400 flex items-center justify-center text-xl shrink-0">
+              <BiCodeAlt />
+            </div>
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                Developer Credit
+              </p>
+              <p className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+                Built &amp; Developed by {developerCredit.name}
+              </p>
+            </div>
+          </div>
+
+          <a
+            href={developerCredit.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50 dark:bg-[#0B0B0F] px-4 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:border-pink-400 hover:text-pink-600 dark:hover:text-pink-400 transition"
+          >
+            <span>View Portfolio</span>
+            <BiLinkExternal className="text-sm" />
+          </a>
         </div>
       </div>
     </MainLayout>

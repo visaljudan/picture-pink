@@ -6,6 +6,7 @@ import {
   BiBook,
   BiBookAdd,
   BiBookContent,
+  BiCategory,
   BiLogOut,
   BiMailSend,
   BiMoon,
@@ -14,7 +15,7 @@ import {
 import Logo from "../components/Logo";
 import { useDispatch, useSelector } from "react-redux";
 import { performSignOut } from "../api/auth";
-import { usePostsHook } from "../hooks/usePosts";
+import { useSharedPosts } from "../context/posts";
 import { useTheme } from "../context/theme";
 import { PAGE_CONTAINER_CLASS } from "./layoutConstants";
 
@@ -23,7 +24,7 @@ const AdminLayout = ({ children, page }) => {
   const navigate = useNavigate();
   const { currentUser } = useSelector((state) => state.user);
   const user = currentUser?.data;
-  const { posts } = usePostsHook();
+  const { posts = [] } = useSharedPosts() || {};
   const { theme, toggleTheme } = useTheme();
   const [signingOut, setSigningOut] = useState(false);
 
@@ -59,6 +60,12 @@ const AdminLayout = ({ children, page }) => {
       to: "/admin/create-post",
       label: "Create Post",
       Icon: BiBookAdd,
+    },
+    {
+      key: "categories",
+      to: "/admin/categories",
+      label: "Categories",
+      Icon: BiCategory,
     },
     { key: "contacts", to: "/admin/contacts", label: "Contacts", Icon: BiMailSend },
   ];

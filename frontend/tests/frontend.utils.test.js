@@ -2,12 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  applyCategoryUpsert,
+  applyPostUpdate,
+  applyPostUpdateToSaves,
   filterAndSortUsers,
+  filterCategories,
   filterContacts,
   filterPosts,
   filterSaves,
   formatLocalDateKey,
   removeById,
+  removeSavesByPostId,
+  sortCategories,
   updateById,
   upsertById,
 } from "../src/utils/filters.js";
@@ -24,6 +30,18 @@ import userReducer, {
   signOutSuccess,
   updateSuccess,
 } from "../src/app/user/userSlice.js";
+import {
+  getDeveloperCredit,
+  normalizeExternalUrl,
+} from "../src/config/site.js";
+import {
+  MAX_POST_TAGS,
+  POST_CATEGORIES,
+  addTagToList,
+  isSafeExternalUrl,
+  normalizeTagInput,
+  removeTagFromList,
+} from "../src/utils/postTaxonomy.js";
 
 test("upsertById, updateById, and removeById deduplicate and handle string or object IDs", () => {
   const initial = [
@@ -274,4 +292,197 @@ test("userSlice transitions auth state cleanly", () => {
 
   state = userReducer(state, signOutSuccess());
   assert.equal(state.currentUser, null);
+});
+
+test("developer credit defaults cleanly and supports dynamic env overrides", () => {
+  const defaults = getDeveloperCredit({});
+  assert.deepEqual(defaults, {
+    name: "Visal Ou",
+    url: "https://vsl-portfolio.vercel.app",
+  });
+
+  const custom = getDeveloperCredit({
+    REACT_APP_DEVELOPER_NAME: "  Custom Dev  ",
+    REACT_APP_DEVELOPER_URL: "example.dev/portfolio",
+  });
+  assert.deepEqual(custom, {
+    name: "Custom Dev",
+    url: "https://example.dev/portfolio",
+  });
+
+  // Rejects unsafe protocols and falls back safely
+  assert.equal(
+    normalizeExternalUrl("javascript:alert(1)"),
+    "https://vsl-portfolio.vercel.app"
+  );
+});
+
+test("real-time post transition helpers sync public feeds and saved lists cleanly", () => {
+  const existing = [
+    { _id: "p1", title: "One", approve: "approved", status: "active" },
+  ];
+
+  // Newly approved post is upserted into public feed even if not previously present
+  const afterApprove = applyPostUpdate(
+    existing,
+    { _id: "p2", title: "Newly Approved", approve: "approved", status: "active" },
+    { onlyPublic: true }
+  );
+  assert.equal(afterApprove.length, 2);
+
+  // Unapproved or inactive post is removed from public feed
+  const afterUnapprove = applyPostUpdate(
+    afterApprove,
+    { _id: "p1", title: "One", approve: "unapproved", status: "active" },
+    { onlyPublic: true }
+  );
+  assert.equal(afterUnapprove.length, 1);
+  assert.equal(afterUnapprove[0]._id, "p2");
+
+  // Owner/admin feed retains unapproved post updated in place
+  const ownerFeed = applyPostUpdate(
+    existing,
+    { _id: "p1", title: "One", approve: "unapproved", status: "active" },
+    { onlyPublic: false }
+  );
+  assert.equal(ownerFeed.length, 1);
+  assert.equal(ownerFeed[0].approve, "unapproved");
+
+  // Saved items reflect postUpdated and drop on postDeleted
+  const saves = [
+    { _id: "s1", post_id: { _id: "p1", title: "One", approve: "approved", status: "active" } },
+    { _id: "s2", post_id: { _id: "p2", title: "Two", approve: "approved", status: "active" } },
+  ];
+  const updatedSaves = applyPostUpdateToSaves(saves, {
+    _id: "p1",
+    approve: "unapproved",
+    status: "active",
+  });
+  assert.equal(updatedSaves[0].post_id.approve, "unapproved");
+  assert.equal(filterSaves(updatedSaves, { onlyApprovedActive: true }).length, 1);
+
+  const afterPostDelete = removeSavesByPostId(saves, "p2");
+  assert.equal(afterPostDelete.length, 1);
+  assert.equal(afterPostDelete[0]._id, "s1");
+});
+
+test("postTaxonomy normalizes tags, enforces 8-tag limit, and validates external URLs", () => {
+  assert.ok(POST_CATEGORIES.includes("Editorial"));
+  assert.equal(normalizeTagInput(" #Golden Hour "), "golden-hour");
+  assert.equal(normalizeTagInput("  Pastel--Rose  "), "pastel-rose");
+
+  const added = addTagToList(["pastel"], "Golden Hour, pastel, minimal");
+  assert.equal(added.error, "");
+  assert.deepEqual(added.tags, ["pastel", "golden-hour", "minimal"]);
+
+  const invalid = addTagToList([], "bad!tag@");
+  assert.ok(invalid.error.length > 0);
+  assert.deepEqual(invalid.tags, []);
+
+  const eight = Array.from({ length: MAX_POST_TAGS }, (_, i) => `tag-${i + 1}`);
+  const overflow = addTagToList(eight, "extra");
+  assert.match(overflow.error, /up to 8/);
+  assert.equal(overflow.tags.length, MAX_POST_TAGS);
+
+  assert.deepEqual(removeTagFromList(["pastel", "minimal"], "pastel"), ["minimal"]);
+
+  assert.equal(isSafeExternalUrl("https://minapark.studio"), true);
+  assert.equal(isSafeExternalUrl("http://example.com/source"), true);
+  assert.equal(isSafeExternalUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeExternalUrl(""), false);
+});
+
+test("filterPosts and filterSaves filter by category, tag, and credit/tag search", () => {
+  const posts = [
+    {
+      _id: "p1",
+      title: "Blush Concrete",
+      description: "Travertine walls",
+      category: "Architecture",
+      tags: ["pastel", "concrete"],
+      credit: "Mina Park · Fujifilm X-T5",
+      status: "active",
+      approve: "approved",
+    },
+    {
+      _id: "p2",
+      title: "Kyoto Sakura",
+      description: "Morning bloom",
+      category: "Nature",
+      tags: ["pastel", "sakura"],
+      credit: "Sora Tanaka · Leica Q3",
+      status: "active",
+      approve: "approved",
+    },
+    {
+      _id: "p3",
+      title: "Legacy Untitled",
+      description: "Older post without category",
+      status: "active",
+      approve: "approved",
+    },
+  ];
+
+  // Category filter
+  assert.equal(filterPosts(posts, { categoryFilter: "All" }).length, 3);
+  assert.equal(filterPosts(posts, { categoryFilter: "Architecture" }).length, 1);
+  assert.equal(filterPosts(posts, { categoryFilter: "Other" }).length, 1);
+
+  // Tag filter (handles optional leading # and case)
+  assert.equal(filterPosts(posts, { tagFilter: "#PASTEL" }).length, 2);
+  assert.equal(filterPosts(posts, { tagFilter: "sakura" }).length, 1);
+  assert.equal(filterPosts(posts, { tagFilter: "nonexistent" }).length, 0);
+
+  // Combined category + tag filter
+  assert.equal(
+    filterPosts(posts, { categoryFilter: "Nature", tagFilter: "pastel" }).length,
+    1
+  );
+
+  // Keyword search matches tags, category, and credit
+  assert.equal(filterPosts(posts, { searchText: "fujifilm" }).length, 1);
+  assert.equal(filterPosts(posts, { searchText: "concrete" }).length, 1);
+  assert.equal(filterPosts(posts, { searchText: "architecture" }).length, 1);
+
+  // filterSaves matches nested post tags & credit
+  const saves = [
+    { _id: "s1", post_id: posts[0] },
+    { _id: "s2", post_id: posts[1] },
+  ];
+  assert.equal(filterSaves(saves, { searchText: "leica" }).length, 1);
+  assert.equal(filterSaves(saves, { searchText: "concrete" }).length, 1);
+});
+
+test("dynamic category helpers sort by order, filter by active state, and sync socket upserts", () => {
+  const initial = [
+    { _id: "c2", name: "Other", slug: "other", order: 99, isActive: true, isDefault: true },
+    { _id: "c1", name: "Editorial", slug: "editorial", order: 2, isActive: true },
+    { _id: "c3", name: "Hidden", slug: "hidden", order: 1, isActive: false },
+  ];
+
+  const sorted = sortCategories(initial);
+  assert.deepEqual(
+    sorted.map((c) => c._id),
+    ["c3", "c1", "c2"]
+  );
+
+  assert.equal(filterCategories(initial, { activeFilter: "active" }).length, 2);
+  assert.equal(filterCategories(initial, { activeFilter: "inactive" }).length, 1);
+  assert.equal(filterCategories(initial, { searchText: "edit" }).length, 1);
+
+  // Public upsert removes newly disabled category
+  const publicSynced = applyCategoryUpsert(
+    initial.filter((c) => c.isActive),
+    { _id: "c1", name: "Editorial", slug: "editorial", order: 2, isActive: false },
+    { includeInactive: false }
+  );
+  assert.equal(publicSynced.some((c) => c._id === "c1"), false);
+
+  // Admin upsert retains disabled category in sorted order
+  const adminSynced = applyCategoryUpsert(
+    initial,
+    { _id: "c4", name: "Street Art", slug: "street-art", order: 0, isActive: true },
+    { includeInactive: true }
+  );
+  assert.equal(adminSynced[0]._id, "c4");
 });
